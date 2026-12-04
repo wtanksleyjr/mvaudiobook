@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mvaudiobook"
+version = "0.1.0"
+description = "Audiobookshelf metadata conversion library (absmeta) and unified audiobook mover (mvaudiobook)"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "atomicwrites",
+    "mutagen",
+    "requests",
+]
+
+[project.optional-dependencies]
+markdown = ["html2text"]
+dev = ["pytest"]
+
+[project.scripts]
+mvaudiobook = "mvaudiobook:main"
+
+[tool.setuptools]
+py-modules = ["absmeta", "asin_canonicalizer", "mvaudiobook"]
