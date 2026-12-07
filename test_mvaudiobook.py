@@ -313,6 +313,26 @@ class TestMvAudiobookLibrisync(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("No audiobooks found", res.stdout)
 
+    def test_librisync_isbn_identifier_with_meta_id(self):
+        book_dir = os.path.join(self.src_dir, "Barbara Tversky", "Mind in Motion")
+        os.makedirs(book_dir, exist_ok=True)
+        Path(os.path.join(book_dir, "Mind in Motion.m4b")).write_bytes(b"fake m4b")
+        opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Mind in Motion</dc:title>
+    <dc:creator opf:role="aut">Barbara Tversky</dc:creator>
+    <dc:identifier id="BookId" opf:scheme="ISBN">9781978683174</dc:identifier>
+    <dc:tag>Libro.fm</dc:tag>
+    <meta name="librisync:source" content="librofm"/>
+    <meta name="librisync:id" content="9781978683174"/>
+  </metadata>
+</package>"""
+        Path(os.path.join(book_dir, "metadata.opf")).write_text(opf, encoding="utf-8")
+        self.assertEqual(mvaudiobook.detect_source_type(self.src_dir), "librisync")
+        items = mvaudiobook.get_librisync_items(self.src_dir)
+        self.assertIn("9781978683174", items)
+
 
 if __name__ == "__main__":
     unittest.main()

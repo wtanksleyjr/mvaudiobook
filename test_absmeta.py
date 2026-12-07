@@ -528,6 +528,70 @@ class TestOdmpyConversion(unittest.TestCase):
         self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Other"])
         self.assertEqual(out["isbn"], "9781406310252")
 
+    def test_abs_from_librisync_new_source_and_isbn_without_librisync_scheme(self):
+        opf_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Mind in Motion</dc:title>
+    <dc:creator opf:role="aut">Barbara Tversky</dc:creator>
+    <dc:creator opf:role="nrt">Cassandra Campbell</dc:creator>
+    <dc:language>english</dc:language>
+    <dc:identifier id="BookId" opf:scheme="ISBN">9781978683174</dc:identifier>
+    <dc:tag>Libro.fm</dc:tag>
+    <meta name="librisync:source" content="librofm"/>
+    <meta name="librisync:id" content="9781978683174"/>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(opf_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Libro.fm"])
+        self.assertEqual(out["isbn"], "9781978683174")
+        self.assertNotIn("asin", out)
+
+    def test_abs_from_librisync_bare_id_with_audiobooksdotcom_source(self):
+        opf_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>How Your Brain Works: A User's Guide to Neuropsychology</dc:title>
+    <dc:creator opf:role="aut">Gerald Griffin</dc:creator>
+    <dc:date>2021-02-08</dc:date>
+    <dc:language>en</dc:language>
+    <dc:identifier id="BookId" opf:scheme="LibriSync">435943</dc:identifier>
+    <dc:tag>Audiobooks.com</dc:tag>
+    <meta name="librisync:source" content="audiobooksdotcom"/>
+    <meta name="librisync:id" content="435943"/>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(opf_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Audiobooks.com"])
+        self.assertEqual(out["title"], "How Your Brain Works")
+        self.assertEqual(out["subtitle"], "A User's Guide to Neuropsychology")
+
+    def test_abs_from_librisync_audible_asin_and_librivox(self):
+        audible_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Audible Book</dc:title>
+    <dc:identifier id="BookId" opf:scheme="ASIN">B000000001</dc:identifier>
+    <dc:tag>Audible</dc:tag>
+    <meta name="librisync:source" content="audible"/>
+    <meta name="librisync:id" content="B000000001"/>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(audible_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Audible"])
+        self.assertEqual(out["asin"], "B000000001")
+
+        lv_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>LibriVox Book</dc:title>
+    <meta name="librisync:source" content="librivox"/>
+    <meta name="librisync:id" content="librivox_123"/>
+  </metadata>
+</package>"""
+        out_lv = abs_from_librisync(lv_xml)
+        self.assertEqual(out_lv["tags"], ["Autoloaded", "Librisync", "Librisync LibriVox"])
+
 
 if __name__ == "__main__":
     unittest.main()

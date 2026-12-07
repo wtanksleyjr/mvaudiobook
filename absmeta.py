@@ -812,8 +812,30 @@ _LIBRISYNC_LANG_MAP = {
 }
 
 
-def librisync_source_tag(librisync_id: str | None) -> str:
-    """Return the deeper source tag for a LibriSync book identifier."""
+_LIBRISYNC_SOURCE_TAGS = {
+    "audible": "Librisync Audible",
+    "audiobooksdotcom": "Librisync Audiobooks.com",
+    "chirp": "Librisync Chirp",
+    "librivox": "Librisync LibriVox",
+    "librofm": "Librisync Libro.fm",
+    "librisync": "Librisync Server",
+}
+
+
+def librisync_source_tag(
+    librisync_id: str | None = None,
+    librisync_source: str | None = None,
+    dc_tags: list[str] | None = None,
+) -> str:
+    """Return the deeper source tag for a LibriSync book."""
+    src = (librisync_source or "").strip().lower()
+    if src in _LIBRISYNC_SOURCE_TAGS:
+        return _LIBRISYNC_SOURCE_TAGS[src]
+    if src and dc_tags:
+        first_tag = (dc_tags[0] or "").strip()
+        if first_tag:
+            return f"Librisync {first_tag}"
+
     ident = (librisync_id or "").strip().lower()
     if ident.startswith("chirp_"):
         return "Librisync Chirp"
@@ -838,8 +860,11 @@ def parse_librisync_opf(opf_source: str | pathlib.Path) -> dict:
     language = ""
     description = ""
     subjects: list[str] = []
+    dc_tags: list[str] = []
     librisync_id = ""
+    librisync_source = ""
     isbn = ""
+    asin = ""
     series = ""
     series_index = ""
 
@@ -870,16 +895,24 @@ def parse_librisync_opf(opf_source: str | pathlib.Path) -> dict:
             description = text
         elif tag == "subject" and text:
             subjects.append(text)
+        elif tag == "tag" and text:
+            dc_tags.append(text)
         elif tag == "identifier" and text:
             scheme = (elem.attrib.get(scheme_attr) or elem.attrib.get("scheme") or "").strip().lower()
             if scheme == "librisync" and not librisync_id:
                 librisync_id = text
             elif scheme == "isbn" and not isbn:
                 isbn = text
+            elif scheme == "asin" and not asin:
+                asin = text
         elif tag == "meta":
             name = (elem.attrib.get("name") or "").strip().lower()
             content = (elem.attrib.get("content") or "").strip()
-            if name == "calibre:series" and content and not series:
+            if name == "librisync:id" and content:
+                librisync_id = content
+            elif name == "librisync:source" and content and not librisync_source:
+                librisync_source = content
+            elif name == "calibre:series" and content and not series:
                 series = content
             elif name == "calibre:series_index" and content and not series_index:
                 series_index = content
@@ -896,8 +929,11 @@ def parse_librisync_opf(opf_source: str | pathlib.Path) -> dict:
         "language": language,
         "description": description,
         "subjects": subjects,
+        "dc_tags": dc_tags,
         "librisync_id": librisync_id,
+        "librisync_source": librisync_source,
         "isbn": isbn,
+        "asin": asin,
         "series": series,
         "series_index": series_index,
     }
@@ -927,7 +963,11 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
         title=title_raw,
     )
 
-    sub_tag = librisync_source_tag(parsed.get("librisync_id"))
+    sub_tag = librisync_source_tag(
+        librisync_id=parsed.get("librisync_id"),
+        librisync_source=parsed.get("librisync_source"),
+        dc_tags=parsed.get("dc_tags"),
+    )
     base_tags = ["Autoloaded", "Librisync", sub_tag]
     tags = base_tags + [t for t in extra_tags if t not in set(base_tags)]
 
@@ -949,8 +989,9 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
     date_raw = (parsed.get("date") or "").strip()
     published_year = date_raw.split("-")[0] if date_raw else ""
     book_isbn = (parsed.get("isbn") or "").strip() or None
+    book_asin = (parsed.get("asin") or "").strip() or None
 
-    return {
+    output_data = {
         "genres": genres,
         "tags": tags,
         "series": orders,
@@ -964,6 +1005,9 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
         "isbn": str(book_isbn) if book_isbn else None,
         "language": lang,
     }
+    if book_asin:
+        output_data["asin"] = book_asin
+    return output_data
 
 def main():
     if len(sys.argv) < 2:
