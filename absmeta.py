@@ -1,8 +1,9 @@
-#!/bin/python3.11
+#!/usr/bin/env python
 import os
 import json, sys, string, itertools, re
 import pathlib
 import shutil
+import xml.etree.ElementTree as ET
 from typing import List, Set
 
 import atomicwrites
@@ -782,10 +783,12 @@ def fetch_overdrive_metadata(media_id: str, timeout: int = 15) -> dict | None:
     return None
 
 def abs_from_source(data: dict, source_type: str = "auto", **kwargs) -> dict:
-    """Convert metadata dict from a supported source ('audible', 'libby', or 'auto') to ABS format."""
+    """Convert metadata dict from a supported source ('audible', 'libby', 'librisync', or 'auto') to ABS format."""
     if source_type == "auto":
         if "category_ladders" in data or "publisher_summary" in data or "publication_datetime" in data:
             source_type = "audible"
+        elif "librisync_id" in data:
+            source_type = "librisync"
         else:
             source_type = "libby"
     if source_type == "audible":
@@ -797,7 +800,170 @@ def abs_from_source(data: dict, source_type: str = "auto", **kwargs) -> dict:
     if source_type == "libby":
         mark_autoloaded = kwargs.get("mark_autoloaded", ["Misordered"])
         return abs_from_pylibby(data, mark_autoloaded=mark_autoloaded)
+    if source_type == "librisync":
+        return abs_from_librisync(data)
     raise ValueError(f"Unsupported source_type: {source_type}")
+
+
+_OPF_NS = "http://www.idpf.org/2007/opf"
+_LIBRISYNC_LANG_MAP = {
+    "en": "English",
+    "eng": "English",
+}
+
+
+def librisync_source_tag(librisync_id: str | None) -> str:
+    """Return the deeper source tag for a LibriSync book identifier."""
+    ident = (librisync_id or "").strip().lower()
+    if ident.startswith("chirp_"):
+        return "Librisync Chirp"
+    if ident.startswith("audiobooksdotcom_"):
+        return "Librisync Audiobooks.com"
+    return "Librisync Other"
+
+
+def parse_librisync_opf(opf_source: str | pathlib.Path) -> dict:
+    """Parse a LibriSync metadata.opf file path or XML string into a normalized dict."""
+    if isinstance(opf_source, str) and opf_source.lstrip().startswith("<"):
+        root = ET.fromstring(opf_source)
+    else:
+        root = ET.parse(opf_source).getroot()
+
+    title = ""
+    authors: list[str] = []
+    narrators: list[str] = []
+    fallback_creators: list[str] = []
+    publisher = ""
+    date = ""
+    language = ""
+    description = ""
+    subjects: list[str] = []
+    librisync_id = ""
+    isbn = ""
+    series = ""
+    series_index = ""
+
+    role_attr = f"{{{_OPF_NS}}}role"
+    scheme_attr = f"{{{_OPF_NS}}}scheme"
+
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        text = (elem.text or "").strip()
+
+        if tag == "title" and not title:
+            title = text
+        elif tag == "creator" and text:
+            role = (elem.attrib.get(role_attr) or elem.attrib.get("role") or "").strip().lower()
+            if role == "aut":
+                authors.append(text)
+            elif role == "nrt":
+                narrators.append(text)
+            else:
+                fallback_creators.append(text)
+        elif tag == "publisher" and not publisher:
+            publisher = text
+        elif tag == "date" and not date:
+            date = text
+        elif tag == "language" and not language:
+            language = text
+        elif tag == "description" and not description:
+            description = text
+        elif tag == "subject" and text:
+            subjects.append(text)
+        elif tag == "identifier" and text:
+            scheme = (elem.attrib.get(scheme_attr) or elem.attrib.get("scheme") or "").strip().lower()
+            if scheme == "librisync" and not librisync_id:
+                librisync_id = text
+            elif scheme == "isbn" and not isbn:
+                isbn = text
+        elif tag == "meta":
+            name = (elem.attrib.get("name") or "").strip().lower()
+            content = (elem.attrib.get("content") or "").strip()
+            if name == "calibre:series" and content and not series:
+                series = content
+            elif name == "calibre:series_index" and content and not series_index:
+                series_index = content
+
+    if not authors and fallback_creators:
+        authors = fallback_creators
+
+    return {
+        "title": title,
+        "authors": authors,
+        "narrators": narrators,
+        "publisher": publisher,
+        "date": date,
+        "language": language,
+        "description": description,
+        "subjects": subjects,
+        "librisync_id": librisync_id,
+        "isbn": isbn,
+        "series": series,
+        "series_index": series_index,
+    }
+
+
+def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
+    """Convert a LibriSync metadata.opf file, XML string, or parsed dict to ABS metadata format."""
+    parsed = opf_source if isinstance(opf_source, dict) else parse_librisync_opf(opf_source)
+
+    title_raw = parsed.get("title", "") or ""
+    colon = "：" if "：" in title_raw else (":" if ":" in title_raw else None)
+    if colon:
+        title_main = title_raw.partition(colon)[0].strip()
+        subtitle_raw = title_raw.partition(colon)[2].strip()
+    else:
+        title_main = title_raw
+        subtitle_raw = ""
+
+    description_raw = parsed.get("description", "") or ""
+    raw_tags = set(parsed.get("subjects", []) or [])
+
+    genres, extra_tags = get_updated_tags(
+        genres=[],
+        tags=raw_tags,
+        subtitle=subtitle_raw,
+        description=description_raw,
+        title=title_raw,
+    )
+
+    sub_tag = librisync_source_tag(parsed.get("librisync_id"))
+    base_tags = ["Autoloaded", "Librisync", sub_tag]
+    tags = base_tags + [t for t in extra_tags if t not in set(base_tags)]
+
+    orders = []
+    series_name = parsed.get("series", "") or ""
+    series_index = parsed.get("series_index", "") or ""
+    if series_name:
+        if series_index:
+            orders.append(f"{series_name} #{series_index}")
+        else:
+            orders.append(series_name)
+
+    lang_raw = (parsed.get("language") or "").strip()
+    if not lang_raw:
+        lang = "English"
+    else:
+        lang = _LIBRISYNC_LANG_MAP.get(lang_raw.lower(), lang_raw.title())
+
+    date_raw = (parsed.get("date") or "").strip()
+    published_year = date_raw.split("-")[0] if date_raw else ""
+    book_isbn = (parsed.get("isbn") or "").strip() or None
+
+    return {
+        "genres": genres,
+        "tags": tags,
+        "series": orders,
+        "title": title_main,
+        "subtitle": subtitle_raw,
+        "authors": list(parsed.get("authors", []) or []),
+        "narrators": list(parsed.get("narrators", []) or []),
+        "publishedYear": published_year,
+        "publisher": parsed.get("publisher", "") or "",
+        "description": description_raw,
+        "isbn": str(book_isbn) if book_isbn else None,
+        "language": lang,
+    }
 
 def main():
     if len(sys.argv) < 2:

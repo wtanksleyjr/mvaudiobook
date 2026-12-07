@@ -1,4 +1,4 @@
-#!/bin/env python3
+#!/usr/bin/env python
 
 import argparse
 import glob
@@ -15,9 +15,11 @@ import requests
 
 from absmeta import (
     abs_from_libation,
+    abs_from_librisync,
     build_libby_metadata,
     fetch_overdrive_metadata,
     isbn10_to_isbn13,
+    parse_librisync_opf,
 )
 from asin_canonicalizer import AsinCanonicalizer
 
@@ -260,30 +262,54 @@ def sync_pdfs(src, dst, is_dryrun, verbosity):
     return len(src_pdfs)
 
 
-def detect_source_type(source_path: str) -> str:
-    """Auto-detect whether source_path is an Audible or Libby/OverDrive directory."""
+def extract_librisync_id(opf_path: str) -> str | None:
+    """Return the LibriSync identifier from a metadata.opf file, or None if not LibriSync."""
+    try:
+        parsed = parse_librisync_opf(opf_path)
+    except Exception as e:
+        if verbose:
+            print(f"Warning: could not parse {opf_path}: {e}")
+        return None
+    ident = (parsed.get("librisync_id") or "").strip()
+    return ident or None
+
+
+def detect_source_type(source_path: str) -> str | None:
+    """Auto-detect whether source_path is an Audible, Libby/OverDrive, or LibriSync directory."""
     if os.path.isfile(os.path.join(source_path, "books.json")):
         return "audible"
 
-    has_audible_marker = False
-    has_libby_marker = False
+    has_audible_file = False
+    has_libby_file = False
+    has_librisync_file = False
+    has_audible_dir = False
+    has_libby_dir = False
+
     for root, dirs, files in os.walk(source_path):
         for f in files:
             if f.endswith(".metadata.json"):
-                has_audible_marker = True
+                has_audible_file = True
             elif f in ("info.json", "info2.json", "info3.json", "chapters.json"):
-                has_libby_marker = True
+                has_libby_file = True
+            elif f == "metadata.opf" and extract_librisync_id(os.path.join(root, f)):
+                has_librisync_file = True
         for d in dirs:
             if extract_asin(d, set()):
-                has_audible_marker = True
+                has_audible_dir = True
             elif d.isdigit() or odm_uuid_re.match(d):
-                has_libby_marker = True
-        if has_audible_marker or has_libby_marker:
+                has_libby_dir = True
+        if has_audible_file or has_libby_file or has_librisync_file:
             break
 
-    if has_libby_marker and not has_audible_marker:
+    if has_librisync_file and not has_audible_file and not has_libby_file:
+        return "librisync"
+    if has_libby_file and not has_audible_file and not has_librisync_file:
         return "libby"
-    return "audible"
+    if has_audible_file:
+        return "audible"
+    if has_libby_dir and not has_audible_dir:
+        return "libby"
+    return None
 
 
 def run_audible(args):
@@ -512,6 +538,35 @@ def _build_libby_abs_metadata(src: str, info_data: dict | None) -> dict | None:
     return build_libby_metadata(info_data, chapters_path=os.path.join(src, "chapters.json"))
 
 
+def _replace_audio_files(src: str, dst: str, src_audio: list[str]) -> None:
+    """Replace audio files in dst with src_audio, preserving M4B single-file update behavior."""
+    if not src_audio:
+        return
+    dst_audio = get_audio_files(dst)
+    if (
+        len(src_audio) == 1
+        and len(dst_audio) == 1
+        and src_audio[0].lower().endswith(".m4b")
+        and dst_audio[0].lower().endswith(".m4b")
+    ):
+        print(f"  Updating M4B file: {dst_audio[0]}")
+        if not dryrun:
+            shutil.move(src_audio[0], dst_audio[0])
+        new_filename = os.path.join(dst, os.path.basename(src_audio[0]))
+        if new_filename != dst_audio[0]:
+            if verbose:
+                print(f"  Renaming M4B file to: {new_filename}")
+            if not dryrun:
+                os.rename(dst_audio[0], new_filename)
+    else:
+        print(f"  Updating {len(src_audio)} audio file(s) in {dst}")
+        if not dryrun:
+            for old_f in dst_audio:
+                os.remove(old_f)
+            for new_f in src_audio:
+                shutil.move(new_f, os.path.join(dst, os.path.basename(new_f)))
+
+
 def run_libby(args):
     """Process Libby/OverDrive downloads from args.source into args.dest."""
     source_items = get_libby_items(args.source, is_input=True, use_thunder=not args.no_thunder)
@@ -588,26 +643,117 @@ def run_libby(args):
                 continue
 
             sync_pdfs(src, dst, dryrun, verbose)
+            _replace_audio_files(src, dst, src_audio)
 
-            if src_audio:
-                dst_audio = get_audio_files(dst)
-                if len(src_audio) == 1 and len(dst_audio) == 1 and src_audio[0].lower().endswith(".m4b") and dst_audio[0].lower().endswith(".m4b"):
-                    print(f"  Updating M4B file: {dst_audio[0]}")
+            print(f"  Removing source: {src}")
+            if not dryrun:
+                shutil.rmtree(src, ignore_errors=True)
+
+    if not dryrun and ids_out:
+        with atomic_write(ids_out, overwrite=True) as f:
+            f.write("\n".join(sorted(all_dest_ids)))
+
+
+def get_librisync_items(path: str) -> dict[str, dict]:
+    """Scan path for LibriSync book folders keyed by LibriSync identifier in metadata.opf."""
+    items = {}
+    for root, _, files in os.walk(path):
+        if "metadata.opf" not in files:
+            continue
+        opf_file = os.path.join(root, "metadata.opf")
+        book_id = extract_librisync_id(opf_file)
+        if not book_id:
+            continue
+        if book_id in items:
+            if verbose > 1:
+                print(f"Skipping '{root}', already in '{items[book_id]['path']}'")
+            continue
+        meta_file = os.path.join(root, "metadata.json")
+        items[book_id] = {
+            "path": root,
+            "opf_file": opf_file,
+            "metadata": meta_file if os.path.isfile(meta_file) else None,
+        }
+    return items
+
+
+def run_librisync(args):
+    """Process LibriSync downloads from args.source into args.dest."""
+    source_items = get_librisync_items(args.source)
+    dest_items = get_librisync_items(args.dest)
+
+    new_ids = set(source_items.keys()) - set(dest_items.keys())
+    duplicate_ids = set(source_items.keys()) & set(dest_items.keys())
+    print(f"{len(new_ids)} new LibriSync items, plus {len(duplicate_ids)} previously downloaded.")
+
+    all_dest_ids = set(dest_items.keys())
+    ids_out = args.ids
+
+    for book_id in sorted(new_ids | duplicate_ids):
+        is_update = book_id in duplicate_ids
+        src = source_items[book_id]["path"]
+        opf_file = source_items[book_id]["opf_file"]
+
+        if not is_update:
+            audio_files = get_audio_files(src)
+            if not audio_files:
+                print("Examining", src, "as new")
+                print(f"  ERROR: source folder {src} has no audio files.")
+                continue
+
+            print("Examining", src, "as new")
+            dst = os.path.join(args.dest, os.path.basename(src))
+            if nuke:
+                print("  No need to nuke, no older files present.")
+                continue
+
+            if not source_items[book_id].get("metadata"):
+                abs_data = abs_from_librisync(opf_file)
+                if not dryrun:
+                    with atomic_write(os.path.join(src, "metadata.json"), overwrite=True, encoding="utf-8") as f:
+                        json.dump(abs_data, f, indent=2, ensure_ascii=False)
+
+            print(f"  Moving whole folder {src} to {dst}")
+            if not dryrun:
+                shutil.move(src, dst)
+                all_dest_ids.add(book_id)
+        else:
+            dst = dest_items[book_id]["path"]
+            if nuke:
+                print("Examining", src, "as update")
+                print(f"  Nuking {dst}")
+                if not dryrun:
+                    shutil.rmtree(dst, ignore_errors=True)
+                continue
+
+            print("Examining", src, "as update")
+            dst_meta_file = os.path.join(dst, "metadata.json")
+            new_abs = abs_from_librisync(opf_file)
+            if os.path.isfile(dst_meta_file):
+                with open(dst_meta_file, "r", encoding="utf-8") as f:
+                    old_meta = json.load(f)
+                if not old_meta.get("isbn") and new_abs.get("isbn"):
+                    old_meta["isbn"] = new_abs["isbn"]
+                    if verbose:
+                        print(f"  Updated missing ISBN for {book_id}: {old_meta['isbn']}")
                     if not dryrun:
-                        shutil.move(src_audio[0], dst_audio[0])
-                    new_filename = os.path.join(dst, os.path.basename(src_audio[0]))
-                    if new_filename != dst_audio[0]:
-                        if verbose:
-                            print(f"  Renaming M4B file to: {new_filename}")
-                        if not dryrun:
-                            os.rename(dst_audio[0], new_filename)
-                else:
-                    print(f"  Updating {len(src_audio)} audio file(s) in {dst}")
-                    if not dryrun:
-                        for old_f in dst_audio:
-                            os.remove(old_f)
-                        for new_f in src_audio:
-                            shutil.move(new_f, os.path.join(dst, os.path.basename(new_f)))
+                        with atomic_write(dst_meta_file, overwrite=True, encoding="utf-8") as mf:
+                            json.dump(old_meta, mf, indent=2, ensure_ascii=False)
+            else:
+                if verbose:
+                    print(f"  Writing missing metadata.json for {book_id}")
+                if not dryrun:
+                    with atomic_write(dst_meta_file, overwrite=True, encoding="utf-8") as mf:
+                        json.dump(new_abs, mf, indent=2, ensure_ascii=False)
+
+            src_audio = get_audio_files(src)
+            src_pdfs = list(Path(src).glob("*.pdf"))
+            if not src_audio and not src_pdfs:
+                print(f"  ERROR: source folder {src} has no audio or pdf files.")
+                continue
+
+            sync_pdfs(src, dst, dryrun, verbose)
+            _replace_audio_files(src, dst, src_audio)
 
             print(f"  Removing source: {src}")
             if not dryrun:
@@ -620,13 +766,13 @@ def run_libby(args):
 
 def main(argv=None, default_type="auto"):
     parser = argparse.ArgumentParser(
-        description="Move and update audiobook folders (Audible, Libby/OverDrive, etc.) into an ABS library."
+        description="Move and update audiobook folders (Audible, Libby/OverDrive, LibriSync, etc.) into an ABS library."
     )
     parser.add_argument("source")
     parser.add_argument("dest")
     parser.add_argument(
         "-t", "--type",
-        choices=["auto", "audible", "libby"],
+        choices=["auto", "audible", "libby", "librisync"],
         default=default_type,
         help="Source audiobook type (default: auto).",
     )
@@ -669,10 +815,15 @@ def main(argv=None, default_type="auto"):
         sys.exit(3)
 
     source_type = detect_source_type(args.source) if args.type == "auto" else args.type
+    if source_type is None:
+        print(f"No audiobooks found in {args.source}.")
+        return
     if source_type == "audible":
         run_audible(args)
     elif source_type == "libby":
         run_libby(args)
+    elif source_type == "librisync":
+        run_librisync(args)
     else:
         print(f"Unsupported source type: {source_type}")
         sys.exit(3)

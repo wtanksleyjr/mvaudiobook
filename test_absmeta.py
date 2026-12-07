@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 import json
 import pathlib
 import tempfile
@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from absmeta import (
     get_updated_tags,
     abs_from_libation,
+    abs_from_librisync,
     abs_from_pylibby,
     abs_from_ybk,
     convert_odm_to_abs,
@@ -460,6 +461,72 @@ class TestOdmpyConversion(unittest.TestCase):
         out = abs_from_pylibby({"title": "No Prefix", "subjects": [{"name": "Fantasy"}]}, mark_autoloaded=False)
         self.assertIn("Fantasy", out["tags"])
         self.assertNotIn("Misordered", out["tags"])
+
+    def test_abs_from_librisync_chirp(self):
+        opf_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>Neuroscience For Dummies</dc:title>
+    <dc:creator opf:role="aut">Frank Amthor</dc:creator>
+    <dc:creator opf:role="nrt">Chris Sorensen</dc:creator>
+    <dc:publisher>Tantor Media, Inc</dc:publisher>
+    <dc:date>2019-06-25</dc:date>
+    <dc:language>english</dc:language>
+    <dc:description>Brain science.</dc:description>
+    <dc:identifier id="BookId" opf:scheme="LibriSync">chirp_407512</dc:identifier>
+    <meta name="calibre:series" content="For Dummies"/>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(opf_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Chirp"])
+        self.assertEqual(out["title"], "Neuroscience For Dummies")
+        self.assertEqual(out["subtitle"], "")
+        self.assertEqual(out["authors"], ["Frank Amthor"])
+        self.assertEqual(out["narrators"], ["Chris Sorensen"])
+        self.assertEqual(out["publisher"], "Tantor Media, Inc")
+        self.assertEqual(out["publishedYear"], "2019")
+        self.assertEqual(out["language"], "English")
+        self.assertEqual(out["series"], ["For Dummies"])
+        self.assertIsNone(out["isbn"])
+
+    def test_abs_from_librisync_audiobooks_dot_com_and_subtitle(self):
+        opf_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>River Out of Eden: A Darwinian View of Life</dc:title>
+    <dc:creator opf:role="aut">Richard Dawkins</dc:creator>
+    <dc:creator opf:role="nrt">Lalla Ward</dc:creator>
+    <dc:creator opf:role="nrt">Richard Dawkins</dc:creator>
+    <dc:date>2018-07-13</dc:date>
+    <dc:language>en</dc:language>
+    <dc:description>Evolution.</dc:description>
+    <dc:identifier id="BookId" opf:scheme="LibriSync">audiobooksdotcom_342828</dc:identifier>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(opf_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Audiobooks.com"])
+        self.assertEqual(out["title"], "River Out of Eden")
+        self.assertEqual(out["subtitle"], "A Darwinian View of Life")
+        self.assertEqual(out["narrators"], ["Lalla Ward", "Richard Dawkins"])
+        self.assertEqual(out["language"], "English")
+        self.assertEqual(out["publishedYear"], "2018")
+
+    def test_abs_from_librisync_other_and_isbn(self):
+        opf_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>The Knife of Never Letting Go</dc:title>
+    <dc:creator opf:role="aut">Patrick Ness</dc:creator>
+    <dc:creator opf:role="nrt">Nick Podehl</dc:creator>
+    <dc:date>2010-09-28</dc:date>
+    <dc:language>en</dc:language>
+    <dc:identifier id="BookId" opf:scheme="LibriSync">149617</dc:identifier>
+    <dc:identifier opf:scheme="ISBN">9781406310252</dc:identifier>
+  </metadata>
+</package>"""
+        out = abs_from_librisync(opf_xml)
+        self.assertEqual(out["tags"], ["Autoloaded", "Librisync", "Librisync Other"])
+        self.assertEqual(out["isbn"], "9781406310252")
 
 
 if __name__ == "__main__":

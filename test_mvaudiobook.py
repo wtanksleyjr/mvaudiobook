@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 import json
 import os
 import subprocess
@@ -161,6 +161,157 @@ class TestMvAudiobookLibby(unittest.TestCase):
         meta = json.loads(Path(os.path.join(dst_book, "metadata.json")).read_text(encoding="utf-8"))
         self.assertEqual(meta["title"], "Thunder Book")
         self.assertIn("Science Fiction", meta["genres"])
+
+
+class TestMvAudiobookLibrisync(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="test_mvaudiobook_ls_")
+        self.src_dir = os.path.join(self.tmpdir, "src")
+        self.dst_dir = os.path.join(self.tmpdir, "dst")
+        os.makedirs(self.src_dir)
+        os.makedirs(self.dst_dir)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _make_librisync_book(
+        self,
+        root_dir,
+        rel_path,
+        book_id="chirp_407512",
+        title="Neuroscience For Dummies",
+        series=None,
+        audio_names=("Neuroscience For Dummies.m4b",),
+    ):
+        book_dir = os.path.join(root_dir, rel_path)
+        os.makedirs(book_dir, exist_ok=True)
+        for audio in audio_names:
+            Path(os.path.join(book_dir, audio)).write_bytes(b"fake audio")
+        series_xml = f'    <meta name="calibre:series" content="{series}"/>\n' if series else ""
+        opf = f"""<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="BookId">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+    <dc:title>{title}</dc:title>
+    <dc:creator opf:role="aut">Author Name</dc:creator>
+    <dc:creator opf:role="nrt">Narrator Name</dc:creator>
+    <dc:date>2020-01-01</dc:date>
+    <dc:language>en</dc:language>
+    <dc:description>Description text.</dc:description>
+    <dc:identifier id="BookId" opf:scheme="LibriSync">{book_id}</dc:identifier>
+{series_xml}  </metadata>
+</package>
+"""
+        Path(os.path.join(book_dir, "metadata.opf")).write_text(opf, encoding="utf-8")
+        return book_dir
+
+    def test_detect_source_type_librisync(self):
+        self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Author Name", "For Dummies", "Neuroscience For Dummies"),
+            series="For Dummies",
+        )
+        self.assertEqual(mvaudiobook.detect_source_type(self.src_dir), "librisync")
+
+    def test_librisync_new_book_move_and_tags(self):
+        src_book = self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Author Name", "For Dummies", "Neuroscience For Dummies"),
+            book_id="chirp_407512",
+            series="For Dummies",
+        )
+        self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Other Author", "Some Book [audiobooksdotcom_12345]"),
+            book_id="audiobooksdotcom_12345",
+            title="Some Book",
+            audio_names=("Some Book.mp3",),
+        )
+        ids_file = os.path.join(self.tmpdir, "ids.txt")
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, self.src_dir, self.dst_dir, "--ids", ids_file],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(src_book))
+
+        dst_chirp = os.path.join(self.dst_dir, "Neuroscience For Dummies")
+        self.assertTrue(os.path.isdir(dst_chirp))
+        meta_chirp = json.loads(Path(os.path.join(dst_chirp, "metadata.json")).read_text(encoding="utf-8"))
+        self.assertEqual(meta_chirp["tags"], ["Autoloaded", "Librisync", "Librisync Chirp"])
+        self.assertEqual(meta_chirp["series"], ["For Dummies"])
+
+        dst_ab = os.path.join(self.dst_dir, "Some Book [audiobooksdotcom_12345]")
+        self.assertTrue(os.path.isdir(dst_ab))
+        meta_ab = json.loads(Path(os.path.join(dst_ab, "metadata.json")).read_text(encoding="utf-8"))
+        self.assertEqual(meta_ab["tags"], ["Autoloaded", "Librisync", "Librisync Audiobooks.com"])
+
+        self.assertEqual(
+            Path(ids_file).read_text(encoding="utf-8").strip().splitlines(),
+            ["audiobooksdotcom_12345", "chirp_407512"],
+        )
+
+    def test_librisync_dryrun(self):
+        src_book = self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Author Name", "Book Title"),
+            book_id="999888",
+            title="Book Title",
+            audio_names=("Book Title.mp3",),
+        )
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, "-n", self.src_dir, self.dst_dir],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isdir(src_book))
+        self.assertFalse(os.path.exists(os.path.join(src_book, "metadata.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.dst_dir, "Book Title")))
+
+    def test_librisync_update_replaces_audio(self):
+        dst_book = self._make_librisync_book(
+            self.dst_dir,
+            "Book Title",
+            book_id="999888",
+            title="Book Title",
+            audio_names=("old.mp3",),
+        )
+        Path(os.path.join(dst_book, "metadata.json")).write_text(json.dumps({"title": "Book Title"}), encoding="utf-8")
+
+        src_book = self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Author Name", "Book Title"),
+            book_id="999888",
+            title="Book Title",
+            audio_names=("new.mp3",),
+        )
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, self.src_dir, self.dst_dir],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(src_book))
+        self.assertFalse(os.path.exists(os.path.join(dst_book, "old.mp3")))
+        self.assertTrue(os.path.isfile(os.path.join(dst_book, "new.mp3")))
+
+    def test_empty_source_auto_exits_cleanly(self):
+        os.makedirs(os.path.join(self.src_dir, "Neal Shusterman"), exist_ok=True)
+        self.assertIsNone(mvaudiobook.detect_source_type(self.src_dir))
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, self.src_dir, self.dst_dir],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("No audiobooks found", res.stdout)
 
 
 if __name__ == "__main__":
