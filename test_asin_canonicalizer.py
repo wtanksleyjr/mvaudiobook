@@ -92,6 +92,10 @@ class TestAsinCanonicalizer(unittest.TestCase):
             (folder / "metadata.json").write_text(json.dumps({"asin": "B0CPTDVZWD_AU"}))
             self.assertIsNone(inspect_abs_metadata(folder, "B0CPTDVZWD"))
 
+            # If metadata.json has explicit null ASIN, returns None cleanly
+            (folder / "metadata.json").write_text(json.dumps({"asin": None}))
+            self.assertIsNone(inspect_abs_metadata(folder, "B0CPTDVZWD"))
+
     def test_inspect_local_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             folder = Path(tmpdir)

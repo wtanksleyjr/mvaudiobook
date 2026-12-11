@@ -432,6 +432,21 @@ class TestMvAudiobookSoundbooth(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(dst_book, "old.mp3")))
         self.assertTrue(os.path.isfile(os.path.join(dst_book, "new.mp3")))
 
+    def test_soundbooth_skips_json_missing_book_id(self):
+        bad_dir = os.path.join(self.src_dir, "Other")
+        os.makedirs(bad_dir, exist_ok=True)
+        Path(os.path.join(bad_dir, "metadata.json")).write_text(
+            json.dumps({"book": {"title": "No ID"}, "streamUrls": {}}),
+            encoding="utf-8",
+        )
+        null_dir = os.path.join(self.src_dir, "NullId")
+        os.makedirs(null_dir, exist_ok=True)
+        Path(os.path.join(null_dir, "metadata.json")).write_text(
+            json.dumps({"book": {"id": None, "title": "Null ID"}, "streamUrls": {}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(mvaudiobook.get_soundbooth_items(self.src_dir), {})
+
 
 if __name__ == "__main__":
     unittest.main()

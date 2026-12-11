@@ -622,6 +622,17 @@ class TestOdmpyConversion(unittest.TestCase):
             ],
         )
 
+    def test_abs_from_soundbooth_explicit_nulls(self):
+        out = abs_from_soundbooth({
+            "book": {"id": "123", "title": None, "series": None, "people": None},
+            "chapters": None,
+            "streamUrls": {},
+        })
+        self.assertEqual(out["title"], "")
+        self.assertEqual(out["series"], [])
+        self.assertEqual(out["authors"], [])
+        self.assertNotIn("chapters", out)
+
 
 if __name__ == "__main__":
     unittest.main()

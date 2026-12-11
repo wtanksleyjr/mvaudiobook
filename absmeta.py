@@ -162,8 +162,8 @@ def abs_from_pylibby(container, mark_autoloaded=["Misordered"]):
                 raw_tags.add(name.strip())
 
     description_key = 'fullDescription' if 'fullDescription' in input_data else 'description'
-    description = input_data.get(description_key, "") or ""
-    title = input_data.get("title", "") or ""
+    description = input_data.get(description_key, "")
+    title = input_data.get("title", "")
 
     genres, tags = get_updated_tags(
         genres=[],
@@ -181,7 +181,7 @@ def abs_from_pylibby(container, mark_autoloaded=["Misordered"]):
             order = series["seriesName"]
         orders.append(order)
 
-    creators = input_data.get("creators") or []
+    creators = input_data.get("creators", [])
     prefix_tags = list(mark_autoloaded) if mark_autoloaded else []
 
     output_data = {
@@ -190,7 +190,7 @@ def abs_from_pylibby(container, mark_autoloaded=["Misordered"]):
         "title": input_data.get("title", ""),
         "authors": [creator["name"] for creator in creators if creator.get("role") == 'Author'],
         "narrators": [creator["name"] for creator in creators if creator.get("role") == 'Narrator'],
-        "publisher": (input_data.get("publisherAccount") or {}).get("name", ""),
+        "publisher": input_data.get("publisherAccount", {}).get("name", ""),
         "description": input_data.get(description_key, ""), # html_to_markdown(input_data[description_key]),
         "genres": genres
     }
@@ -203,15 +203,15 @@ def abs_from_pylibby(container, mark_autoloaded=["Misordered"]):
     elif 'estimatedReleaseDate' in input_data:
         output_data["publishedYear"] = input_data['estimatedReleaseDate'].split("-")[0]
     else:
-        for fmt in (input_data.get("formats") or []):
+        for fmt in input_data.get("formats", []):
             if 'onSaleDateUtc' in fmt and 'estimatedReleaseDate' in input_data:
                 output_data["publishedYear"] = input_data['estimatedReleaseDate'].split("-")[0]
                 break
 
     pylibby_isbn = input_data.get("isbn")
     if not pylibby_isbn:
-        for fmt in (input_data.get("formats") or []):
-            for ident in (fmt.get("identifiers") or []):
+        for fmt in input_data.get("formats", []):
+            for ident in fmt.get("identifiers", []):
                 if ident.get("type") == "ISBN" and ident.get("value"):
                     pylibby_isbn = ident["value"]
                     break
@@ -242,17 +242,17 @@ def abs_from_libation(input_data, canonical_asin=None, isbn=None):
             if tag:
                 raw_tags.add(tag)
 
-    title_raw = input_data.get("title", "") or ""
+    title_raw = input_data.get("title", "")
     colon = "：" if "：" in title_raw else (":" if ":" in title_raw else None)
     if colon:
         title_main = title_raw.partition(colon)[0].strip()
         subtitle_raw = input_data.get("subtitle", "") or title_raw.partition(colon)[2].strip()
     else:
         title_main = title_raw
-        subtitle_raw = input_data.get("subtitle", "") or ""
+        subtitle_raw = input_data.get("subtitle", "")
     if subtitle_raw == "null":
         subtitle_raw = ""
-    description_raw = input_data.get("publisher_summary", "") or input_data.get("description", "") or ""
+    description_raw = input_data.get("publisher_summary", "") or input_data.get("description", "")
 
     genres, tags = get_updated_tags(
         genres=[],
@@ -811,13 +811,11 @@ def abs_from_source(data: dict, source_type: str = "auto", **kwargs) -> dict:
 
 def is_soundbooth_metadata(data: dict) -> bool:
     """Return True if data looks like a Soundbooth Theater metadata.json payload."""
-    if not isinstance(data, dict):
-        return False
     book = data.get("book")
-    if not isinstance(book, dict) or not book.get("id"):
+    if not isinstance(book, dict) or not str(book.get("id", "")).strip():
         return False
-    site_page = str(book.get("sitePage") or "")
-    cover = str(book.get("cover") or "")
+    site_page = str(book.get("sitePage", ""))
+    cover = str(book.get("cover", ""))
     return (
         "soundbooth.app" in site_page
         or "sbt-assets." in cover
@@ -982,8 +980,8 @@ def parse_librisync_opf(opf_source: str | pathlib.Path) -> dict:
             elif scheme == "asin" and not asin:
                 asin = text
         elif tag == "meta":
-            name = (elem.attrib.get("name") or "").strip().lower()
-            content = (elem.attrib.get("content") or "").strip()
+            name = elem.attrib.get("name", "").strip().lower()
+            content = elem.attrib.get("content", "").strip()
             if name == "librisync:id" and content:
                 librisync_id = content
             elif name == "librisync:source" and content and not librisync_source:
@@ -1019,7 +1017,7 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
     """Convert a LibriSync metadata.opf file, XML string, or parsed dict to ABS metadata format."""
     parsed = opf_source if isinstance(opf_source, dict) else parse_librisync_opf(opf_source)
 
-    title_raw = parsed.get("title", "") or ""
+    title_raw = parsed.get("title", "")
     colon = "：" if "：" in title_raw else (":" if ":" in title_raw else None)
     if colon:
         title_main = title_raw.partition(colon)[0].strip()
@@ -1028,8 +1026,8 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
         title_main = title_raw
         subtitle_raw = ""
 
-    description_raw = parsed.get("description", "") or ""
-    raw_tags = set(parsed.get("subjects", []) or [])
+    description_raw = parsed.get("description", "")
+    raw_tags = set(parsed.get("subjects", []))
 
     genres, extra_tags = get_updated_tags(
         genres=[],
@@ -1048,24 +1046,24 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
     tags = base_tags + [t for t in extra_tags if t not in set(base_tags)]
 
     orders = []
-    series_name = parsed.get("series", "") or ""
-    series_index = parsed.get("series_index", "") or ""
+    series_name = parsed.get("series", "")
+    series_index = parsed.get("series_index", "")
     if series_name:
         if series_index:
             orders.append(f"{series_name} #{series_index}")
         else:
             orders.append(series_name)
 
-    lang_raw = (parsed.get("language") or "").strip()
+    lang_raw = parsed.get("language", "").strip()
     if not lang_raw:
         lang = "English"
     else:
         lang = _LIBRISYNC_LANG_MAP.get(lang_raw.lower(), lang_raw.title())
 
-    date_raw = (parsed.get("date") or "").strip()
+    date_raw = parsed.get("date", "").strip()
     published_year = date_raw.split("-")[0] if date_raw else ""
-    book_isbn = (parsed.get("isbn") or "").strip() or None
-    book_asin = (parsed.get("asin") or "").strip() or None
+    book_isbn = parsed.get("isbn", "").strip() or None
+    book_asin = parsed.get("asin", "").strip() or None
 
     output_data = {
         "genres": genres,
@@ -1073,10 +1071,10 @@ def abs_from_librisync(opf_source: str | pathlib.Path | dict) -> dict:
         "series": orders,
         "title": title_main,
         "subtitle": subtitle_raw,
-        "authors": list(parsed.get("authors", []) or []),
-        "narrators": list(parsed.get("narrators", []) or []),
+        "authors": list(parsed.get("authors", [])),
+        "narrators": list(parsed.get("narrators", [])),
         "publishedYear": published_year,
-        "publisher": parsed.get("publisher", "") or "",
+        "publisher": parsed.get("publisher", ""),
         "description": description_raw,
         "isbn": str(book_isbn) if book_isbn else None,
         "language": lang,

@@ -293,7 +293,7 @@ def extract_librisync_id(opf_path: str) -> str | None:
         if verbose:
             print(f"Warning: could not parse {opf_path}: {e}")
         return None
-    ident = (parsed.get("librisync_id") or "").strip()
+    ident = parsed.get("librisync_id", "").strip()
     return ident or None
 
 
@@ -823,7 +823,10 @@ def get_soundbooth_items(path: str) -> dict[str, dict]:
                     break
         if not sb_data:
             continue
-        book_id = str(sb_data["book"]["id"])
+        book = sb_data.get("book", {})
+        book_id = str(book.get("id") or "").strip() if isinstance(book, dict) else ""
+        if not book_id:
+            continue
         if book_id in items:
             if verbose > 1:
                 print(f"Skipping '{root}', already in '{items[book_id]['path']}'")
