@@ -333,6 +333,31 @@ class TestMvAudiobookLibrisync(unittest.TestCase):
         items = mvaudiobook.get_librisync_items(self.src_dir)
         self.assertIn("9781978683174", items)
 
+    def test_librisync_dest_match_by_folder_name_without_opf(self):
+        # Destination has only audio + [audiobooksdotcom_332713] in folder name (no metadata.opf)
+        dst_book = os.path.join(self.dst_dir, "Parasite Rex [audiobooksdotcom_332713]")
+        os.makedirs(dst_book, exist_ok=True)
+        Path(os.path.join(dst_book, "old.mp3")).write_bytes(b"old audio")
+
+        src_book = self._make_librisync_book(
+            self.src_dir,
+            os.path.join("Carl Zimmer", "Parasite Rex [audiobooksdotcom_332713]"),
+            book_id="audiobooksdotcom_332713",
+            title="Parasite Rex",
+            audio_names=("Parasite Rex.m4b",),
+        )
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, self.src_dir, self.dst_dir],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(src_book))
+        self.assertFalse(os.path.exists(os.path.join(dst_book, "old.mp3")))
+        self.assertTrue(os.path.isfile(os.path.join(dst_book, "Parasite Rex.m4b")))
+        self.assertTrue(os.path.isfile(os.path.join(dst_book, "metadata.json")))
+
 
 if __name__ == "__main__":
     unittest.main()

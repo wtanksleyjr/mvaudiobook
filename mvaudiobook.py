@@ -42,6 +42,16 @@ asin_word_re = re.compile(r"\b([B0-9][A-Za-z0-9]{9})\b", re.IGNORECASE)
 # OverDrive UUID or numeric ID pattern
 odm_uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-425)?$", re.IGNORECASE)
 
+# LibriSync bracketed product ID pattern in folder names (e.g. [audiobooksdotcom_332713], [chirp_587500], [435943], [9781978683174], [B002V0G75K])
+librisync_bracket_re = re.compile(
+    r"\[((?:audible|audiobooksdotcom|chirp|librisync|librivox|librofm)_[A-Za-z0-9_-]+|[0-9]{5,}|[B0-9][A-Za-z0-9]{9})\]",
+    re.IGNORECASE,
+)
+librisync_end_re = re.compile(
+    r"\[((?:audible|audiobooksdotcom|chirp|librisync|librivox|librofm)_[A-Za-z0-9_-]+|[0-9]{5,}|[B0-9][A-Za-z0-9]{9})\]\s*$",
+    re.IGNORECASE,
+)
+
 
 def get_audible_metadata(asin_list, max_retries=3, timeout=30):
     """
@@ -260,6 +270,17 @@ def sync_pdfs(src, dst, is_dryrun, verbosity):
         if not is_dryrun:
             shutil.copy(pdf, dst_pdf)
     return len(src_pdfs)
+
+
+def extract_librisync_id_from_dirname(dirname: str) -> str | None:
+    """Extract a LibriSync product ID from a folder name (e.g. 'Title [audiobooksdotcom_332713]')."""
+    m = librisync_end_re.search(dirname)
+    if m:
+        return m.group(1)
+    matches = librisync_bracket_re.findall(dirname)
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def extract_librisync_id(opf_path: str) -> str | None:
@@ -655,13 +676,16 @@ def run_libby(args):
 
 
 def get_librisync_items(path: str) -> dict[str, dict]:
-    """Scan path for LibriSync book folders keyed by LibriSync identifier in metadata.opf."""
+    """Scan path for LibriSync book folders keyed by LibriSync ID (from metadata.opf or folder name)."""
     items = {}
     for root, _, files in os.walk(path):
-        if "metadata.opf" not in files:
-            continue
-        opf_file = os.path.join(root, "metadata.opf")
-        book_id = extract_librisync_id(opf_file)
+        opf_file = os.path.join(root, "metadata.opf") if "metadata.opf" in files else None
+        book_id = extract_librisync_id(opf_file) if opf_file else None
+        if not book_id:
+            has_meta = "metadata.json" in files
+            if has_meta or get_audio_files(root):
+                book_id = extract_librisync_id_from_dirname(os.path.basename(root))
+                opf_file = None
         if not book_id:
             continue
         if book_id in items:
@@ -707,7 +731,7 @@ def run_librisync(args):
                 print("  No need to nuke, no older files present.")
                 continue
 
-            if not source_items[book_id].get("metadata"):
+            if not source_items[book_id].get("metadata") and opf_file:
                 abs_data = abs_from_librisync(opf_file)
                 if not dryrun:
                     with atomic_write(os.path.join(src, "metadata.json"), overwrite=True, encoding="utf-8") as f:
@@ -728,18 +752,18 @@ def run_librisync(args):
 
             print("Examining", src, "as update")
             dst_meta_file = os.path.join(dst, "metadata.json")
-            new_abs = abs_from_librisync(opf_file)
+            new_abs = abs_from_librisync(opf_file) if opf_file else None
             if os.path.isfile(dst_meta_file):
                 with open(dst_meta_file, "r", encoding="utf-8") as f:
                     old_meta = json.load(f)
-                if not old_meta.get("isbn") and new_abs.get("isbn"):
+                if new_abs and not old_meta.get("isbn") and new_abs.get("isbn"):
                     old_meta["isbn"] = new_abs["isbn"]
                     if verbose:
                         print(f"  Updated missing ISBN for {book_id}: {old_meta['isbn']}")
                     if not dryrun:
                         with atomic_write(dst_meta_file, overwrite=True, encoding="utf-8") as mf:
                             json.dump(old_meta, mf, indent=2, ensure_ascii=False)
-            else:
+            elif new_abs:
                 if verbose:
                     print(f"  Writing missing metadata.json for {book_id}")
                 if not dryrun:
