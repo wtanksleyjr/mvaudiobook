@@ -783,12 +783,14 @@ def fetch_overdrive_metadata(media_id: str, timeout: int = 15) -> dict | None:
     return None
 
 def abs_from_source(data: dict, source_type: str = "auto", **kwargs) -> dict:
-    """Convert metadata dict from a supported source ('audible', 'libby', 'librisync', or 'auto') to ABS format."""
+    """Convert metadata dict from a supported source ('audible', 'libby', 'librisync', 'soundbooth', or 'auto') to ABS format."""
     if source_type == "auto":
         if "category_ladders" in data or "publisher_summary" in data or "publication_datetime" in data:
             source_type = "audible"
         elif "librisync_id" in data:
             source_type = "librisync"
+        elif is_soundbooth_metadata(data):
+            source_type = "soundbooth"
         else:
             source_type = "libby"
     if source_type == "audible":
@@ -802,7 +804,81 @@ def abs_from_source(data: dict, source_type: str = "auto", **kwargs) -> dict:
         return abs_from_pylibby(data, mark_autoloaded=mark_autoloaded)
     if source_type == "librisync":
         return abs_from_librisync(data)
+    if source_type == "soundbooth":
+        return abs_from_soundbooth(data)
     raise ValueError(f"Unsupported source_type: {source_type}")
+
+
+def is_soundbooth_metadata(data: dict) -> bool:
+    """Return True if data looks like a Soundbooth Theater metadata.json payload."""
+    if not isinstance(data, dict):
+        return False
+    book = data.get("book")
+    if not isinstance(book, dict) or not book.get("id"):
+        return False
+    site_page = str(book.get("sitePage") or "")
+    cover = str(book.get("cover") or "")
+    return (
+        "soundbooth.app" in site_page
+        or "sbt-assets." in cover
+        or isinstance(data.get("streamUrls"), dict)
+    )
+
+
+def abs_from_soundbooth(data: dict) -> dict:
+    """Convert Soundbooth Theater metadata.json dict into Audiobookshelf metadata format."""
+    book = data.get("book") or {}
+    title_raw = (book.get("title") or "").strip()
+    colon = "：" if "：" in title_raw else (":" if ":" in title_raw else None)
+    if colon:
+        title_main = title_raw.partition(colon)[0].strip()
+        subtitle_raw = title_raw.partition(colon)[2].strip()
+    else:
+        title_main = title_raw
+        subtitle_raw = ""
+
+    genres, extra_tags = get_updated_tags(
+        genres=[],
+        tags=set(),
+        subtitle=subtitle_raw,
+        description="",
+        title=title_raw,
+    )
+    base_tags = ["Autoloaded", "Soundbooth"]
+    tags = base_tags + [t for t in extra_tags if t not in set(base_tags)]
+
+    authors = []
+    for person in book.get("people") or []:
+        name = (person.get("name") or "").strip() if isinstance(person, dict) else ""
+        if name:
+            authors.append(name)
+
+    series_name = (book.get("series") or "").strip()
+    series = [series_name] if series_name else []
+
+    chapters = []
+    pos = 0
+    for idx, ch in enumerate(data.get("chapters") or []):
+        if not isinstance(ch, dict):
+            continue
+        dur = int(ch.get("duration") or 0)
+        ch_title = (ch.get("name") or "").strip()
+        chapters.append({"id": idx, "title": ch_title, "start": pos, "end": pos + dur})
+        pos += dur
+
+    output_data = {
+        "genres": genres,
+        "tags": tags,
+        "series": series,
+        "title": title_main,
+        "subtitle": subtitle_raw,
+        "authors": authors,
+        "narrators": [],
+        "language": "English",
+    }
+    if chapters:
+        output_data["chapters"] = chapters
+    return output_data
 
 
 _OPF_NS = "http://www.idpf.org/2007/opf"

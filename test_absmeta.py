@@ -9,6 +9,7 @@ from absmeta import (
     abs_from_libation,
     abs_from_librisync,
     abs_from_pylibby,
+    abs_from_soundbooth,
     abs_from_ybk,
     convert_odm_to_abs,
     convert_odm_to_abs_chapters,
@@ -591,6 +592,35 @@ class TestOdmpyConversion(unittest.TestCase):
 </package>"""
         out_lv = abs_from_librisync(lv_xml)
         self.assertEqual(out_lv["tags"], ["Autoloaded", "Librisync", "Librisync LibriVox"])
+
+    def test_abs_from_soundbooth(self):
+        sb_data = {
+            "book": {
+                "id": "6756dbde429f2290fcd6cb84",
+                "title": "Morningwood",
+                "series": "Everybody Loves Large Chests",
+                "people": [{"name": "Neven Iliev"}, {"name": "Jeff Hays"}],
+                "sitePage": "https://soundbooth.app/everybody-loves-large-chests/volume-1",
+            },
+            "chapters": [
+                {"name": "Opening Credits", "duration": 15},
+                {"name": "Prologue", "duration": 210},
+            ],
+            "streamUrls": {"1": "/player/api/stream/1?quality=192k"},
+        }
+        out = abs_from_soundbooth(sb_data)
+        self.assertEqual(out["tags"], ["Autoloaded", "Soundbooth"])
+        self.assertEqual(out["title"], "Morningwood")
+        self.assertEqual(out["series"], ["Everybody Loves Large Chests"])
+        self.assertEqual(out["authors"], ["Neven Iliev", "Jeff Hays"])
+        self.assertEqual(out["language"], "English")
+        self.assertEqual(
+            out["chapters"],
+            [
+                {"id": 0, "title": "Opening Credits", "start": 0, "end": 15},
+                {"id": 1, "title": "Prologue", "start": 15, "end": 225},
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -16,8 +16,10 @@ import requests
 from absmeta import (
     abs_from_libation,
     abs_from_librisync,
+    abs_from_soundbooth,
     build_libby_metadata,
     fetch_overdrive_metadata,
+    is_soundbooth_metadata,
     isbn10_to_isbn13,
     parse_librisync_opf,
 )
@@ -295,14 +297,27 @@ def extract_librisync_id(opf_path: str) -> str | None:
     return ident or None
 
 
+def _load_soundbooth_metadata(path: str) -> dict | None:
+    """Load JSON from path if it is a Soundbooth metadata payload; otherwise return None."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if is_soundbooth_metadata(data):
+        return data
+    return None
+
+
 def detect_source_type(source_path: str) -> str | None:
-    """Auto-detect whether source_path is an Audible, Libby/OverDrive, or LibriSync directory."""
+    """Auto-detect whether source_path is an Audible, Libby/OverDrive, LibriSync, or Soundbooth directory."""
     if os.path.isfile(os.path.join(source_path, "books.json")):
         return "audible"
 
     has_audible_file = False
     has_libby_file = False
     has_librisync_file = False
+    has_soundbooth_file = False
     has_audible_dir = False
     has_libby_dir = False
 
@@ -314,17 +329,21 @@ def detect_source_type(source_path: str) -> str | None:
                 has_libby_file = True
             elif f == "metadata.opf" and extract_librisync_id(os.path.join(root, f)):
                 has_librisync_file = True
+            elif f in ("metadata.json", "metadata.json.bak") and _load_soundbooth_metadata(os.path.join(root, f)):
+                has_soundbooth_file = True
         for d in dirs:
             if extract_asin(d, set()):
                 has_audible_dir = True
             elif d.isdigit() or odm_uuid_re.match(d):
                 has_libby_dir = True
-        if has_audible_file or has_libby_file or has_librisync_file:
+        if has_audible_file or has_libby_file or has_librisync_file or has_soundbooth_file:
             break
 
-    if has_librisync_file and not has_audible_file and not has_libby_file:
+    if has_librisync_file and not has_audible_file and not has_libby_file and not has_soundbooth_file:
         return "librisync"
-    if has_libby_file and not has_audible_file and not has_librisync_file:
+    if has_soundbooth_file and not has_audible_file and not has_libby_file and not has_librisync_file:
+        return "soundbooth"
+    if has_libby_file and not has_audible_file and not has_librisync_file and not has_soundbooth_file:
         return "libby"
     if has_audible_file:
         return "audible"
@@ -788,15 +807,131 @@ def run_librisync(args):
             f.write("\n".join(sorted(all_dest_ids)))
 
 
+def get_soundbooth_items(path: str) -> dict[str, dict]:
+    """Scan path for Soundbooth book folders keyed by Soundbooth book.id."""
+    items = {}
+    for root, _, files in os.walk(path):
+        sb_file = None
+        sb_data = None
+        for candidate in ("metadata.json.bak", "metadata.json"):
+            if candidate in files:
+                cand_path = os.path.join(root, candidate)
+                loaded = _load_soundbooth_metadata(cand_path)
+                if loaded:
+                    sb_file = cand_path
+                    sb_data = loaded
+                    break
+        if not sb_data:
+            continue
+        book_id = str(sb_data["book"]["id"])
+        if book_id in items:
+            if verbose > 1:
+                print(f"Skipping '{root}', already in '{items[book_id]['path']}'")
+            continue
+        meta_file = os.path.join(root, "metadata.json")
+        is_abs_meta = os.path.isfile(meta_file) and _load_soundbooth_metadata(meta_file) is None
+        items[book_id] = {
+            "path": root,
+            "sb_file": sb_file,
+            "sb_data": sb_data,
+            "abs_metadata": meta_file if is_abs_meta else None,
+        }
+    return items
+
+
+def run_soundbooth(args):
+    """Process Soundbooth downloads from args.source into args.dest."""
+    source_items = get_soundbooth_items(args.source)
+    dest_items = get_soundbooth_items(args.dest)
+
+    new_ids = set(source_items.keys()) - set(dest_items.keys())
+    duplicate_ids = set(source_items.keys()) & set(dest_items.keys())
+    print(f"{len(new_ids)} new Soundbooth items, plus {len(duplicate_ids)} previously downloaded.")
+
+    all_dest_ids = set(dest_items.keys())
+    ids_out = args.ids
+
+    for book_id in sorted(new_ids | duplicate_ids):
+        is_update = book_id in duplicate_ids
+        src = source_items[book_id]["path"]
+        sb_file = source_items[book_id]["sb_file"]
+        sb_data = source_items[book_id]["sb_data"]
+
+        if not is_update:
+            audio_files = get_audio_files(src)
+            if not audio_files:
+                print("Examining", src, "as new")
+                print(f"  ERROR: source folder {src} has no audio files.")
+                continue
+
+            print("Examining", src, "as new")
+            dst = os.path.join(args.dest, os.path.basename(src))
+            if nuke:
+                print("  No need to nuke, no older files present.")
+                continue
+
+            abs_data = abs_from_soundbooth(sb_data)
+            if not dryrun:
+                bak_path = os.path.join(src, "metadata.json.bak")
+                if sb_file and os.path.basename(sb_file) == "metadata.json":
+                    shutil.move(sb_file, bak_path)
+                if not source_items[book_id].get("abs_metadata"):
+                    with atomic_write(os.path.join(src, "metadata.json"), overwrite=True, encoding="utf-8") as f:
+                        json.dump(abs_data, f, indent=2, ensure_ascii=False)
+
+            print(f"  Moving whole folder {src} to {dst}")
+            if not dryrun:
+                shutil.move(src, dst)
+                all_dest_ids.add(book_id)
+        else:
+            dst = dest_items[book_id]["path"]
+            if nuke:
+                print("Examining", src, "as update")
+                print(f"  Nuking {dst}")
+                if not dryrun:
+                    shutil.rmtree(dst, ignore_errors=True)
+                continue
+
+            print("Examining", src, "as update")
+            dst_meta_file = os.path.join(dst, "metadata.json")
+            dst_bak_file = os.path.join(dst, "metadata.json.bak")
+            if sb_file and os.path.isfile(sb_file) and not dryrun:
+                shutil.copy2(sb_file, dst_bak_file)
+            if not os.path.isfile(dst_meta_file) or _load_soundbooth_metadata(dst_meta_file) is not None:
+                abs_data = abs_from_soundbooth(sb_data)
+                if verbose:
+                    print(f"  Writing missing metadata.json for {book_id}")
+                if not dryrun:
+                    with atomic_write(dst_meta_file, overwrite=True, encoding="utf-8") as mf:
+                        json.dump(abs_data, mf, indent=2, ensure_ascii=False)
+
+            src_audio = get_audio_files(src)
+            src_pdfs = list(Path(src).glob("*.pdf"))
+            if not src_audio and not src_pdfs:
+                print(f"  ERROR: source folder {src} has no audio or pdf files.")
+                continue
+
+            sync_pdfs(src, dst, dryrun, verbose)
+            _replace_audio_files(src, dst, src_audio)
+
+            print(f"  Removing source: {src}")
+            if not dryrun:
+                shutil.rmtree(src, ignore_errors=True)
+
+    if not dryrun and ids_out:
+        with atomic_write(ids_out, overwrite=True) as f:
+            f.write("\n".join(sorted(all_dest_ids)))
+
+
 def main(argv=None, default_type="auto"):
     parser = argparse.ArgumentParser(
-        description="Move and update audiobook folders (Audible, Libby/OverDrive, LibriSync, etc.) into an ABS library."
+        description="Move and update audiobook folders (Audible, Libby/OverDrive, LibriSync, Soundbooth, etc.) into an ABS library."
     )
     parser.add_argument("source")
     parser.add_argument("dest")
     parser.add_argument(
         "-t", "--type",
-        choices=["auto", "audible", "libby", "librisync"],
+        choices=["auto", "audible", "libby", "librisync", "soundbooth"],
         default=default_type,
         help="Source audiobook type (default: auto).",
     )
@@ -848,6 +983,8 @@ def main(argv=None, default_type="auto"):
         run_libby(args)
     elif source_type == "librisync":
         run_librisync(args)
+    elif source_type == "soundbooth":
+        run_soundbooth(args)
     else:
         print(f"Unsupported source type: {source_type}")
         sys.exit(3)

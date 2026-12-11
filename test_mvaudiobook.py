@@ -359,5 +359,79 @@ class TestMvAudiobookLibrisync(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(dst_book, "metadata.json")))
 
 
+class TestMvAudiobookSoundbooth(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="test_mvaudiobook_sb_")
+        self.src_dir = os.path.join(self.tmpdir, "src")
+        self.dst_dir = os.path.join(self.tmpdir, "dst")
+        os.makedirs(self.src_dir)
+        os.makedirs(self.dst_dir)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _make_soundbooth_book(self, root_dir, rel_path, book_id="6756dbde429f2290fcd6cb84", title="Morningwood", audio_names=("01 - Intro.mp3",)):
+        book_dir = os.path.join(root_dir, rel_path)
+        os.makedirs(book_dir, exist_ok=True)
+        for audio in audio_names:
+            Path(os.path.join(book_dir, audio)).write_bytes(b"fake mp3")
+        sb = {
+            "book": {
+                "id": book_id,
+                "title": title,
+                "series": "Everybody Loves Large Chests",
+                "people": [{"name": "Neven Iliev"}, {"name": "Jeff Hays"}],
+                "sitePage": "https://soundbooth.app/everybody-loves-large-chests/volume-1",
+            },
+            "chapters": [{"name": "Intro", "duration": 15}],
+            "streamUrls": {"1": "/player/api/stream/1?quality=192k"},
+        }
+        Path(os.path.join(book_dir, "metadata.json")).write_text(json.dumps(sb), encoding="utf-8")
+        return book_dir
+
+    def test_detect_source_type_soundbooth(self):
+        self._make_soundbooth_book(self.src_dir, os.path.join("Everybody Loves Large Chests", "Morningwood"))
+        self.assertEqual(mvaudiobook.detect_source_type(self.src_dir), "soundbooth")
+
+    def test_soundbooth_new_book_move_and_backup(self):
+        src_book = self._make_soundbooth_book(self.src_dir, os.path.join("Everybody Loves Large Chests", "Morningwood"))
+        ids_file = os.path.join(self.tmpdir, "ids.txt")
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, self.src_dir, self.dst_dir, "--ids", ids_file],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(os.path.exists(src_book))
+
+        dst_book = os.path.join(self.dst_dir, "Morningwood")
+        self.assertTrue(os.path.isdir(dst_book))
+        bak = json.loads(Path(os.path.join(dst_book, "metadata.json.bak")).read_text(encoding="utf-8"))
+        self.assertEqual(bak["book"]["id"], "6756dbde429f2290fcd6cb84")
+        meta = json.loads(Path(os.path.join(dst_book, "metadata.json")).read_text(encoding="utf-8"))
+        self.assertEqual(meta["tags"], ["Autoloaded", "Soundbooth"])
+        self.assertEqual(meta["series"], ["Everybody Loves Large Chests"])
+        self.assertEqual(Path(ids_file).read_text(encoding="utf-8").strip(), "6756dbde429f2290fcd6cb84")
+
+    def test_soundbooth_update_matches_via_bak(self):
+        # First move creates dst/Morningwood with metadata.json + metadata.json.bak
+        self._make_soundbooth_book(self.src_dir, os.path.join("Everybody Loves Large Chests", "Morningwood"), audio_names=("old.mp3",))
+        script = os.path.abspath("mvaudiobook.py")
+        res1 = subprocess.run([sys.executable, script, self.src_dir, self.dst_dir], capture_output=True, text=True)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        # Second download of same book updates audio in dst
+        src2 = self._make_soundbooth_book(self.src_dir, os.path.join("Everybody Loves Large Chests", "Morningwood"), audio_names=("new.mp3",))
+        res2 = subprocess.run([sys.executable, script, self.src_dir, self.dst_dir], capture_output=True, text=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertFalse(os.path.exists(src2))
+        dst_book = os.path.join(self.dst_dir, "Morningwood")
+        self.assertFalse(os.path.exists(os.path.join(dst_book, "old.mp3")))
+        self.assertTrue(os.path.isfile(os.path.join(dst_book, "new.mp3")))
+
+
 if __name__ == "__main__":
     unittest.main()
