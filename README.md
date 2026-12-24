@@ -28,7 +28,15 @@ mvaudiobook /path/to/downloads /path/to/abs/library
 
 # Dry run with explicit source type
 mvaudiobook -n --type libby /path/to/libby-downloads /path/to/abs/libby
+
+# Write Audiobookshelf metadata.json next to Libation *.metadata.json files
+# without moving, renaming, or deleting anything. books.json is not required.
+mvaudiobook --metadata-only /path/to/libation/library
+mvaudiobook --in-place -n /path/to/libation/library
+mvaudiobook --metadata-only --overwrite /path/to/libation/library
 ```
+
+`--metadata-only` (alias `--in-place`) walks an existing library, converts each folder's single Libation `*.metadata.json` sidecar with `abs_from_libation()`, and writes `metadata.json` for Audiobookshelf. Existing `metadata.json` files are left unchanged unless `--overwrite` is passed. Folders with more than one `*.metadata.json` file are skipped. `-n` reports planned writes and creates no files.
 
 ## Testing
 

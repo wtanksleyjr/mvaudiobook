@@ -448,5 +448,261 @@ class TestMvAudiobookSoundbooth(unittest.TestCase):
         self.assertEqual(mvaudiobook.get_soundbooth_items(self.src_dir), {})
 
 
+LIBATION_MORT = {
+    "asin": "B09LZ58X8G",
+    "title": "Mort",
+    "subtitle": "Discworld, Book 4",
+    "authors": [{"asin": "B000APIGH4", "name": "Terry Pratchett"}],
+    "narrators": [{"name": "Sian Clifford"}, {"name": "Bill Nighy"}],
+    "series": [
+        {"asin": "B07MF44L9C", "sequence": "1", "title": "Discworld: Death"},
+        {"asin": "B006K1LRQO", "sequence": "4", "title": "Discworld"},
+    ],
+    "publication_datetime": "2022-10-27T07:00:00Z",
+    "publisher_name": "Penguin Audio",
+    "publisher_summary": "Death comes to us all.",
+    "isbn": "9781804990898",
+    "language": "english",
+    "is_adult_product": False,
+    "format_type": "unabridged",
+    "category_ladders": [
+        {
+            "ladder": [
+                {"name": "Science Fiction & Fantasy"},
+                {"name": "Fantasy"},
+            ]
+        }
+    ],
+    "ChapterInfo": {
+        "chapters": [
+            {
+                "chapters": None,
+                "length_ms": 114798,
+                "start_offset_ms": 0,
+                "start_offset_sec": 0,
+                "title": "Opening Credits",
+            }
+        ]
+    },
+}
+
+
+class TestMvAudiobookMetadataOnly(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="test_mvaudiobook_meta_")
+        self.library = os.path.join(self.tmpdir, "library")
+        os.makedirs(self.library)
+        self.script = os.path.abspath("mvaudiobook.py")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _snapshot(self, root):
+        entries = {}
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root)
+            entries[rel_dir] = {
+                "dirs": sorted(dirnames),
+                "files": {
+                    name: Path(os.path.join(dirpath, name)).read_bytes()
+                    for name in sorted(filenames)
+                },
+            }
+        return entries
+
+    def _make_libation_book(self, rel_path, asin="B09LZ58X8G", title="Mort", metadata=None, extra_sidecars=None):
+        book_dir = os.path.join(self.library, rel_path)
+        os.makedirs(book_dir, exist_ok=True)
+        audio_name = f"{title} [{asin}].m4b"
+        Path(os.path.join(book_dir, audio_name)).write_bytes(b"fake m4b audio")
+        sidecar = f"{title} [{asin}].metadata.json"
+        payload = dict(metadata or LIBATION_MORT)
+        payload["asin"] = asin
+        payload["title"] = title
+        Path(os.path.join(book_dir, sidecar)).write_text(json.dumps(payload), encoding="utf-8")
+        for extra_name, extra_payload in (extra_sidecars or {}).items():
+            Path(os.path.join(book_dir, extra_name)).write_text(json.dumps(extra_payload), encoding="utf-8")
+        return book_dir, audio_name, sidecar
+
+    def _run(self, *extra):
+        return subprocess.run(
+            [sys.executable, self.script, "--metadata-only", self.library, *extra],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_converts_libation_sidecar_without_books_json(self):
+        book_dir, audio_name, sidecar = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]")
+        )
+        before = self._snapshot(self.library)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.library, "books.json")))
+        meta_path = os.path.join(book_dir, "metadata.json")
+        self.assertTrue(os.path.isfile(meta_path))
+        meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+        self.assertEqual(meta["title"], "Mort")
+        self.assertEqual(meta["subtitle"], "Discworld, Book 4")
+        self.assertEqual(meta["authors"], ["Terry Pratchett"])
+        self.assertEqual(meta["narrators"], ["Sian Clifford", "Bill Nighy"])
+        self.assertEqual(meta["series"], ["Discworld: Death #1", "Discworld #4"])
+        self.assertIn("Fantasy", meta["genres"])
+        self.assertNotIn("Autoloaded", meta["tags"])
+        self.assertNotIn("Audible", meta["tags"])
+        self.assertIn("Fantasy", meta["tags"])
+        self.assertEqual(meta["publishedYear"], "2022")
+        self.assertEqual(meta["publisher"], "Penguin Audio")
+        self.assertEqual(meta["description"], "Death comes to us all.")
+        self.assertEqual(meta["isbn"], "9781804990898")
+        self.assertEqual(meta["asin"], "B09LZ58X8G")
+        self.assertEqual(meta["language"], "English")
+        self.assertIs(meta["explicit"], False)
+        self.assertIs(meta["abridged"], False)
+        self.assertEqual(meta["chapters"][0]["title"], "Opening Credits")
+        after = self._snapshot(self.library)
+        self.assertEqual(after[os.path.relpath(book_dir, self.library)]["files"][audio_name], before[os.path.relpath(book_dir, self.library)]["files"][audio_name])
+        self.assertEqual(after[os.path.relpath(book_dir, self.library)]["files"][sidecar], before[os.path.relpath(book_dir, self.library)]["files"][sidecar])
+        self.assertIn("created: 1", res.stdout)
+        self.assertIn("skipped (metadata.json exists): 0", res.stdout)
+
+    def test_does_not_move_rename_or_delete_library_files(self):
+        book_dir, audio_name, sidecar = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]")
+        )
+        extra = os.path.join(book_dir, "cover.jpg")
+        Path(extra).write_bytes(b"jpeg")
+        before = self._snapshot(self.library)
+        res = self._run("--in-place")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        after = self._snapshot(self.library)
+        self.assertEqual(set(before), set(after))
+        for rel, info in before.items():
+            self.assertEqual(info["dirs"], after[rel]["dirs"])
+            for name, content in info["files"].items():
+                self.assertIn(name, after[rel]["files"])
+                self.assertEqual(after[rel]["files"][name], content)
+        self.assertTrue(os.path.isdir(book_dir))
+        self.assertTrue(os.path.isfile(os.path.join(book_dir, audio_name)))
+        self.assertTrue(os.path.isfile(os.path.join(book_dir, sidecar)))
+        self.assertTrue(os.path.isfile(extra))
+
+    def test_preserves_existing_metadata_json_unless_overwrite(self):
+        book_dir, _, _ = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]")
+        )
+        existing = {"title": "Keep Me", "authors": ["Original"]}
+        meta_path = os.path.join(book_dir, "metadata.json")
+        Path(meta_path).write_text(json.dumps(existing), encoding="utf-8")
+
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(json.loads(Path(meta_path).read_text(encoding="utf-8")), existing)
+        self.assertIn("skipped (metadata.json exists): 1", res.stdout)
+        self.assertIn("created: 0", res.stdout)
+
+        res_overwrite = self._run("--overwrite")
+        self.assertEqual(res_overwrite.returncode, 0, res_overwrite.stderr + res_overwrite.stdout)
+        updated = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+        self.assertEqual(updated["title"], "Mort")
+        self.assertEqual(updated["asin"], "B09LZ58X8G")
+        self.assertIn("overwritten: 1", res_overwrite.stdout)
+
+    def test_dryrun_writes_zero_files(self):
+        book_dir, _, sidecar = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]")
+        )
+        before = self._snapshot(self.library)
+        res = self._run("-n")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        after = self._snapshot(self.library)
+        self.assertEqual(before, after)
+        self.assertFalse(os.path.exists(os.path.join(book_dir, "metadata.json")))
+        self.assertTrue(os.path.isfile(os.path.join(book_dir, sidecar)))
+        self.assertIn("Would create", res.stdout)
+        self.assertIn("would create: 1", res.stdout)
+
+    def test_ambiguous_multiple_libation_sidecars_are_skipped(self):
+        book_dir, audio_name, sidecar = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]"),
+            extra_sidecars={"Other [B000000001].metadata.json": {"title": "Other", "asin": "B000000001"}},
+        )
+        before = self._snapshot(self.library)
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        after = self._snapshot(self.library)
+        self.assertEqual(before, after)
+        self.assertFalse(os.path.exists(os.path.join(book_dir, "metadata.json")))
+        self.assertTrue(os.path.isfile(os.path.join(book_dir, audio_name)))
+        self.assertTrue(os.path.isfile(os.path.join(book_dir, sidecar)))
+        self.assertIn("Skipping", res.stdout)
+        self.assertIn("skipped (ambiguous *.metadata.json): 1", res.stdout)
+        self.assertIn("created: 0", res.stdout)
+
+    def test_rejects_destination_argument(self):
+        dest = os.path.join(self.tmpdir, "dest")
+        os.makedirs(dest)
+        res = subprocess.run(
+            [sys.executable, self.script, "--metadata-only", self.library, dest],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 3)
+        self.assertIn("single library directory path", res.stdout)
+
+
+class TestMvAudiobookAudibleDryrun(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="test_mvaudiobook_aud_")
+        self.src_dir = os.path.join(self.tmpdir, "src")
+        self.dst_dir = os.path.join(self.tmpdir, "dst")
+        os.makedirs(self.src_dir)
+        os.makedirs(self.dst_dir)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_audible_dryrun_writes_no_files(self):
+        asin = "B09LZ58X8G"
+        folder = f"Mort [{asin}]"
+        book_dir = os.path.join(self.src_dir, folder)
+        os.makedirs(book_dir)
+        Path(os.path.join(book_dir, f"{folder}.m4b")).write_bytes(b"fake m4b")
+        Path(os.path.join(book_dir, f"{folder}.metadata.json")).write_text(
+            json.dumps(LIBATION_MORT), encoding="utf-8"
+        )
+        Path(os.path.join(self.src_dir, "books.json")).write_text(
+            json.dumps([{"AudibleProductId": asin, "title": "Mort"}]),
+            encoding="utf-8",
+        )
+        before_src = {}
+        for dirpath, _, filenames in os.walk(self.src_dir):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                before_src[path] = Path(path).read_bytes()
+
+        script = os.path.abspath("mvaudiobook.py")
+        res = subprocess.run(
+            [sys.executable, script, "-n", "--no-canonicalize", self.src_dir, self.dst_dir],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertTrue(os.path.isdir(book_dir))
+        self.assertFalse(os.path.exists(os.path.join(book_dir, "metadata.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.dst_dir, folder)))
+        self.assertEqual(os.listdir(self.dst_dir), [])
+        after_src = {}
+        for dirpath, _, filenames in os.walk(self.src_dir):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                after_src[path] = Path(path).read_bytes()
+        self.assertEqual(before_src, after_src)
+
+
 if __name__ == "__main__":
     unittest.main()

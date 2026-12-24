@@ -233,7 +233,7 @@ def abs_from_pylibby(container, mark_autoloaded=["Misordered"]):
 
     return output_data
 
-def abs_from_libation(input_data, canonical_asin=None, isbn=None):
+def abs_from_libation(input_data, canonical_asin=None, isbn=None, include_source_tags=True):
     # Extracting tags from each ladder
     raw_tags = set()
     for ladder_group in input_data.get("category_ladders", []):
@@ -263,7 +263,9 @@ def abs_from_libation(input_data, canonical_asin=None, isbn=None):
     )
 
     orders = []
-    for series in input_data.get("series", []):
+    for series in input_data.get("series") or []:
+        if not isinstance(series, dict) or not series.get("title"):
+            continue
         if (seq := series.get("sequence")) or seq == 0:
             # ABS format doesn't support spaces inside of the series sequence, audible does.
             seq, *_ = str(seq).split(" ")
@@ -276,28 +278,100 @@ def abs_from_libation(input_data, canonical_asin=None, isbn=None):
     if lang:
         lang = lang.title()
 
-    book_isbn = isbn or input_data.get("isbn") or input_data.get("product_details", {}).get("isbn")
+    book_isbn = isbn or input_data.get("isbn") or (input_data.get("product_details") or {}).get("isbn")
     if not book_isbn:
         raw_asin = canonical_asin or input_data.get("asin", "")
         book_isbn = isbn10_to_isbn13(raw_asin)
 
+    published_raw = input_data.get("publication_datetime") or input_data.get("release_date") or ""
+    published_year = str(published_raw).split("-")[0] if published_raw else ""
+    published_date = str(published_raw)[:10] if published_raw else ""
+
+    source_tags = ["Autoloaded", "Audible"] if include_source_tags else []
     output_data = {
         "genres": genres,
-        "tags": ["Autoloaded", "Audible"] + [t for t in tags if t not in {"Autoloaded", "Audible"}],
+        "tags": source_tags + [t for t in tags if t not in {"Autoloaded", "Audible"}],
         "series": orders,
         "title": title_main,
         "subtitle": subtitle_raw,
-        "authors": [author["name"] for author in input_data.get("authors", []) if "name" in author],
-        "publishedYear": input_data.get("publication_datetime", "").split("-")[0] if input_data.get("publication_datetime") else "",
-        "publisher": input_data.get("publisher_name", ""),
+        "authors": _libation_person_names(input_data.get("authors")),
+        "publishedYear": published_year,
+        "publisher": input_data.get("publisher_name", "") or "",
         "description": description_raw, # html_to_markdown(input_data["publisher_summary"]),
         "isbn": str(book_isbn) if book_isbn else None,
         "asin": canonical_asin or input_data.get("asin", ""),
         "language": lang
     }
-    if narrators := input_data.get("narrators"):
-        output_data["narrators"] = [narrator["name"] for narrator in narrators if "name" in narrator]
+    if published_date:
+        output_data["publishedDate"] = published_date
+    narrators = _libation_person_names(input_data.get("narrators"))
+    if narrators:
+        output_data["narrators"] = narrators
+    if "is_adult_product" in input_data and input_data.get("is_adult_product") is not None:
+        output_data["explicit"] = bool(input_data.get("is_adult_product"))
+    format_type = input_data.get("format_type")
+    if isinstance(format_type, str) and format_type.strip():
+        lowered = format_type.strip().lower()
+        if lowered in {"abridged", "unabridged"}:
+            output_data["abridged"] = lowered == "abridged"
+    chapters = _abs_chapters_from_libation(input_data)
+    if chapters:
+        output_data["chapters"] = chapters
     return output_data
+
+
+def _libation_person_names(people) -> list[str]:
+    """Return contributor names from Libation/Audible author or narrator lists."""
+    names = []
+    if not people:
+        return names
+    if isinstance(people, str):
+        people = [people]
+    for person in people:
+        if isinstance(person, str) and person.strip():
+            names.append(person.strip())
+        elif isinstance(person, dict):
+            name = (person.get("name") or "").strip()
+            if name:
+                names.append(name)
+    return names
+
+
+def _flatten_libation_chapters(raw_chapters, collected: list) -> None:
+    if not isinstance(raw_chapters, list):
+        return
+    for chapter in raw_chapters:
+        if not isinstance(chapter, dict):
+            continue
+        nested = chapter.get("chapters")
+        if nested:
+            _flatten_libation_chapters(nested, collected)
+            continue
+        title = chapter.get("title") or ""
+        start_ms = chapter.get("start_offset_ms")
+        length_ms = chapter.get("length_ms") or 0
+        if start_ms is None and chapter.get("start_offset_sec") is not None:
+            start = int(chapter.get("start_offset_sec") or 0)
+            end = start + int(length_ms) // 1000
+        elif start_ms is not None:
+            start = int(start_ms) // 1000
+            end = (int(start_ms) + int(length_ms)) // 1000
+        else:
+            continue
+        collected.append({"title": title, "start": start, "end": end})
+
+
+def _abs_chapters_from_libation(input_data) -> list[dict]:
+    """Convert Libation ChapterInfo into Audiobookshelf chapter objects."""
+    chapter_info = input_data.get("ChapterInfo") or input_data.get("chapter_info")
+    if not isinstance(chapter_info, dict):
+        return []
+    collected = []
+    _flatten_libation_chapters(chapter_info.get("chapters"), collected)
+    return [
+        {"id": idx, "title": chapter["title"], "start": chapter["start"], "end": chapter["end"]}
+        for idx, chapter in enumerate(collected)
+    ]
 
 def html_to_markdown(html_content):
     """Convert HTML content to Markdown."""

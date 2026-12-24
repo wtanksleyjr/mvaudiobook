@@ -228,9 +228,16 @@ def getASINs(path, is_input):
                 answer = get_single_audible_metadata(asin)
                 if answer is not None:
                     fn = os.path.join(root, d, f"{asin}.metadata.json")
-                    with atomic_write(fn, overwrite=True) as f:
-                        json.dump(answer, f)
-                    asins[asin] = {"metadata": fn, "path": os.path.join(root, d)}
+                    if dryrun:
+                        asins[asin] = {
+                            "metadata": None,
+                            "path": os.path.join(root, d),
+                            "fetched": answer,
+                        }
+                    else:
+                        with atomic_write(fn, overwrite=True) as f:
+                            json.dump(answer, f)
+                        asins[asin] = {"metadata": fn, "path": os.path.join(root, d)}
                     continue
             asins[asin] = {"metadata": None, "path": os.path.join(root, d)}
     return asins
@@ -387,41 +394,46 @@ def run_audible(args):
                 print("Examining", src, "as new")
                 print(f"  ERROR: source folder {src} has no m4b file (or has more than one).")
                 continue
-            if source_asins[asin].get("metadata") is None:
+            if source_asins[asin].get("metadata") is None and source_asins[asin].get("fetched") is None:
                 print("Examining", src, "REJECTED as having no/unreadable metadata.")
                 continue
             print("Examining", src, "as new")
-            with open(source_asins[asin]["metadata"]) as file:
-                raw_meta = json.load(file)
-                canonical_asin = None
-                if canonicalizer:
-                    canonical_asin, reason = canonicalizer.canonicalize(
-                        asin,
-                        title=raw_meta.get("title"),
-                        folder=src,
-                        original_metadata=raw_meta,
-                    )
+            raw_meta = source_asins[asin].get("fetched")
+            if raw_meta is None:
+                with open(source_asins[asin]["metadata"]) as file:
+                    raw_meta = json.load(file)
+            else:
+                raw_meta = dict(raw_meta)
+            canonical_asin = None
+            if canonicalizer:
+                canonical_asin, reason = canonicalizer.canonicalize(
+                    asin,
+                    title=raw_meta.get("title"),
+                    folder=src,
+                    original_metadata=raw_meta,
+                )
+                if verbose:
+                    print(f"  Canonicalized ASIN {asin} -> {canonical_asin} ({reason})")
+            isbn = raw_meta.get("isbn")
+            if not isbn:
+                target_asin = canonical_asin or asin
+                isbn = fetch_audible_isbn(target_asin)
+                if not isbn and canonical_asin and canonical_asin != asin:
+                    isbn = fetch_audible_isbn(asin)
+                if isbn:
+                    raw_meta["isbn"] = isbn
                     if verbose:
-                        print(f"  Canonicalized ASIN {asin} -> {canonical_asin} ({reason})")
-                isbn = raw_meta.get("isbn")
-                if not isbn:
-                    target_asin = canonical_asin or asin
-                    isbn = fetch_audible_isbn(target_asin)
-                    if not isbn and canonical_asin and canonical_asin != asin:
-                        isbn = fetch_audible_isbn(asin)
-                    if isbn:
-                        raw_meta["isbn"] = isbn
-                        if verbose:
-                            print(f"  Fetched ISBN for {target_asin}: {isbn}")
-                metadata = abs_from_libation(raw_meta, canonical_asin=canonical_asin, isbn=isbn)
-                source_db[canonical_asin or asin] = metadata
-                m_string = json.dumps(metadata)
+                        print(f"  Fetched ISBN for {target_asin}: {isbn}")
+            metadata = abs_from_libation(raw_meta, canonical_asin=canonical_asin, isbn=isbn)
+            source_db[canonical_asin or asin] = metadata
+            m_string = json.dumps(metadata)
             dst = os.path.join(args.dest, os.path.basename(src))
             if nuke:
                 print("  No need to nuke, no older files present.")
                 continue
-            with atomic_write(os.path.join(src, "metadata.json"), overwrite=True) as f:
-                f.write(m_string)
+            if not dryrun:
+                with atomic_write(os.path.join(src, "metadata.json"), overwrite=True) as f:
+                    f.write(m_string)
             print(f"  Moving whole folder {src} to {dst}")
             if not dryrun:
                 shutil.move(src, dst)
@@ -926,12 +938,111 @@ def run_soundbooth(args):
             f.write("\n".join(sorted(all_dest_ids)))
 
 
+def list_libation_metadata_files(folder: str) -> list[str]:
+    """Return Libation sidecar names (`*.metadata.json`) in folder, excluding ABS `metadata.json`."""
+    names = []
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return names
+    for name in entries:
+        if name == "metadata.json" or not name.endswith(".metadata.json"):
+            continue
+        if os.path.isfile(os.path.join(folder, name)):
+            names.append(name)
+    return sorted(names)
+
+
+def run_metadata_only(library: str, overwrite: bool = False) -> dict:
+    """
+    Generate Audiobookshelf metadata.json files beside Libation *.metadata.json sidecars.
+
+    Never moves, renames, or deletes existing files or folders. Does not read or write books.json.
+    """
+    stats = {
+        "created": 0,
+        "overwritten": 0,
+        "skipped_exists": 0,
+        "skipped_ambiguous": 0,
+        "errors": 0,
+    }
+
+    for root, dirs, _files in os.walk(library):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        candidates = list_libation_metadata_files(root)
+        if not candidates:
+            continue
+        if len(candidates) > 1:
+            stats["skipped_ambiguous"] += 1
+            print(
+                f"Skipping {root}: found {len(candidates)} Libation metadata files "
+                f"({', '.join(candidates)}); expected exactly one."
+            )
+            continue
+
+        src_meta = os.path.join(root, candidates[0])
+        dest_meta = os.path.join(root, "metadata.json")
+        exists = os.path.isfile(dest_meta)
+        if exists and not overwrite:
+            stats["skipped_exists"] += 1
+            if verbose:
+                print(f"Skipping {root}: metadata.json already exists.")
+            continue
+
+        try:
+            with open(src_meta, "r", encoding="utf-8") as f:
+                raw_meta = json.load(f)
+            if not isinstance(raw_meta, dict):
+                raise ValueError("Libation metadata is not a JSON object")
+            abs_meta = abs_from_libation(raw_meta, include_source_tags=False)
+            abs_meta["tags"] = [
+                tag for tag in abs_meta.get("tags", [])
+                if tag not in {"Autoloaded", "Audible"}
+            ]
+        except Exception as e:
+            stats["errors"] += 1
+            print(f"Error converting {src_meta}: {e}")
+            continue
+
+        action = "overwrite" if exists else "create"
+        if dryrun:
+            verb = "Would overwrite" if exists else "Would create"
+            print(f"{verb} {dest_meta}")
+        else:
+            try:
+                with atomic_write(dest_meta, overwrite=True, encoding="utf-8") as f:
+                    json.dump(abs_meta, f, indent=2, ensure_ascii=False)
+                    f.write("\n")
+            except Exception as e:
+                stats["errors"] += 1
+                print(f"Error writing {dest_meta}: {e}")
+                continue
+            verb = "Overwrote" if exists else "Created"
+            if verbose or exists:
+                print(f"{verb} {dest_meta}")
+
+        if action == "overwrite":
+            stats["overwritten"] += 1
+        else:
+            stats["created"] += 1
+
+    created_label = "would create" if dryrun else "created"
+    overwritten_label = "would overwrite" if dryrun else "overwritten"
+    print("Metadata-only summary:")
+    print(f"  {created_label}: {stats['created']}")
+    print(f"  {overwritten_label}: {stats['overwritten']}")
+    print(f"  skipped (metadata.json exists): {stats['skipped_exists']}")
+    print(f"  skipped (ambiguous *.metadata.json): {stats['skipped_ambiguous']}")
+    print(f"  errors: {stats['errors']}")
+    return stats
+
+
 def main(argv=None, default_type="auto"):
     parser = argparse.ArgumentParser(
         description="Move and update audiobook folders (Audible, Libby/OverDrive, LibriSync, Soundbooth, etc.) into an ABS library."
     )
     parser.add_argument("source")
-    parser.add_argument("dest")
+    parser.add_argument("dest", nargs="?", default=None)
     parser.add_argument(
         "-t", "--type",
         choices=["auto", "audible", "libby", "librisync", "soundbooth"],
@@ -959,6 +1070,17 @@ def main(argv=None, default_type="auto"):
     parser.add_argument("--no-canonicalize", action="store_true", help="Disable ASIN canonicalization to US market.")
     parser.add_argument("--cache-dir", type=Path, default=None, help="Cache directory for ASIN canonicalizer.")
     parser.add_argument("--no-thunder", action="store_true", help="Disable OverDrive Thunder API fallback for Libby.")
+    parser.add_argument(
+        "--metadata-only", "--in-place",
+        dest="metadata_only",
+        action="store_true",
+        help="Generate Audiobookshelf metadata.json files in an existing Libation library without moving files.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing metadata.json files (only with --metadata-only).",
+    )
 
     args = parser.parse_args(argv)
 
@@ -972,7 +1094,24 @@ def main(argv=None, default_type="auto"):
         sys.exit(3)
     nuke = args.nuke
 
-    if not os.path.isdir(args.source) or not os.path.isdir(args.dest):
+    if args.metadata_only:
+        if args.dest:
+            print("--metadata-only takes a single library directory path.")
+            sys.exit(3)
+        if args.nuke:
+            print("--nuke cannot be used with --metadata-only.")
+            sys.exit(3)
+        if not os.path.isdir(args.source):
+            print("Library path must be a folder.")
+            sys.exit(3)
+        run_metadata_only(args.source, overwrite=args.overwrite)
+        return
+
+    if args.overwrite:
+        print("--overwrite is only valid with --metadata-only.")
+        sys.exit(3)
+
+    if not args.dest or not os.path.isdir(args.source) or not os.path.isdir(args.dest):
         print("Source and destination must be folders.")
         sys.exit(3)
 
