@@ -280,8 +280,35 @@ class TestLitRPGExpansion(unittest.TestCase):
         self.assertEqual(
             output["chapters"],
             [
-                {"id": 0, "title": "Opening Credits", "start": 0, "end": 114},
-                {"id": 1, "title": "One", "start": 114, "end": 268},
+                {"id": 0, "title": "Opening Credits", "start": 0.0, "end": 114.798},
+                {"id": 1, "title": "One", "start": 114.798, "end": 268.653},
+            ],
+        )
+
+    def test_abs_from_libation_chapter_subsecond_precision(self):
+        output = abs_from_libation({
+            "title": "Subsecond Chapters",
+            "asin": "B000000002",
+            "ChapterInfo": {
+                "chapters": [
+                    {
+                        "title": "Intro",
+                        "start_offset_ms": 1500,
+                        "length_ms": 2500,
+                    },
+                    {
+                        "title": "From seconds",
+                        "start_offset_sec": 4.25,
+                        "length_ms": 750,
+                    },
+                ]
+            },
+        })
+        self.assertEqual(
+            output["chapters"],
+            [
+                {"id": 0, "title": "Intro", "start": 1.5, "end": 4.0},
+                {"id": 1, "title": "From seconds", "start": 4.25, "end": 5.0},
             ],
         )
 

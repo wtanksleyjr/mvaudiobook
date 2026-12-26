@@ -36,7 +36,7 @@ mvaudiobook --in-place -n /path/to/libation/library
 mvaudiobook --metadata-only --overwrite /path/to/libation/library
 ```
 
-`--metadata-only` (alias `--in-place`) walks an existing library, converts each folder's single Libation `*.metadata.json` sidecar with `abs_from_libation()`, and writes `metadata.json` for Audiobookshelf. Existing `metadata.json` files are left unchanged unless `--overwrite` is passed. Folders with more than one `*.metadata.json` file are skipped. `-n` reports planned writes and creates no files.
+`--metadata-only` (alias `--in-place`) walks an existing library, converts each folder's single Libation `*.metadata.json` sidecar with `abs_from_libation()`, and writes `metadata.json` for Audiobookshelf. Existing `metadata.json` files are left unchanged unless `--overwrite` is passed. Folders with more than one `*.metadata.json` file are skipped. `-n` reports planned writes and creates no files. The command still processes every folder and prints a summary when some conversions fail, then exits `1` if any errors occurred.
 
 ## Testing
 

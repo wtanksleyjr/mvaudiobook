@@ -562,6 +562,8 @@ class TestMvAudiobookMetadataOnly(unittest.TestCase):
         self.assertIs(meta["explicit"], False)
         self.assertIs(meta["abridged"], False)
         self.assertEqual(meta["chapters"][0]["title"], "Opening Credits")
+        self.assertEqual(meta["chapters"][0]["start"], 0.0)
+        self.assertEqual(meta["chapters"][0]["end"], 114.798)
         after = self._snapshot(self.library)
         self.assertEqual(after[os.path.relpath(book_dir, self.library)]["files"][audio_name], before[os.path.relpath(book_dir, self.library)]["files"][audio_name])
         self.assertEqual(after[os.path.relpath(book_dir, self.library)]["files"][sidecar], before[os.path.relpath(book_dir, self.library)]["files"][sidecar])
@@ -651,6 +653,32 @@ class TestMvAudiobookMetadataOnly(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 3)
         self.assertIn("single library directory path", res.stdout)
+
+    def test_clean_run_exits_zero(self):
+        self._make_libation_book(os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]"))
+        res = self._run()
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertIn("errors: 0", res.stdout)
+
+    def test_conversion_error_exits_nonzero_after_processing_remaining_folders(self):
+        good_dir, _, _ = self._make_libation_book(
+            os.path.join("Terry Pratchett", "Mort [B09LZ58X8G]")
+        )
+        bad_dir = os.path.join(self.library, "Broken Book [B000000099]")
+        os.makedirs(bad_dir)
+        Path(os.path.join(bad_dir, "Broken Book [B000000099].m4b")).write_bytes(b"fake m4b audio")
+        Path(os.path.join(bad_dir, "Broken Book [B000000099].metadata.json")).write_text(
+            "{not valid json", encoding="utf-8"
+        )
+
+        res = self._run()
+        self.assertNotEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(good_dir, "metadata.json")))
+        self.assertFalse(os.path.exists(os.path.join(bad_dir, "metadata.json")))
+        self.assertIn("Error converting", res.stdout)
+        self.assertIn("created: 1", res.stdout)
+        self.assertIn("errors: 1", res.stdout)
 
 
 class TestMvAudiobookAudibleDryrun(unittest.TestCase):

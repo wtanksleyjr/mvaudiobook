@@ -995,10 +995,6 @@ def run_metadata_only(library: str, overwrite: bool = False) -> dict:
             if not isinstance(raw_meta, dict):
                 raise ValueError("Libation metadata is not a JSON object")
             abs_meta = abs_from_libation(raw_meta, include_source_tags=False)
-            abs_meta["tags"] = [
-                tag for tag in abs_meta.get("tags", [])
-                if tag not in {"Autoloaded", "Audible"}
-            ]
         except Exception as e:
             stats["errors"] += 1
             print(f"Error converting {src_meta}: {e}")
@@ -1104,7 +1100,9 @@ def main(argv=None, default_type="auto"):
         if not os.path.isdir(args.source):
             print("Library path must be a folder.")
             sys.exit(3)
-        run_metadata_only(args.source, overwrite=args.overwrite)
+        stats = run_metadata_only(args.source, overwrite=args.overwrite)
+        if stats["errors"]:
+            sys.exit(1)
         return
 
     if args.overwrite:

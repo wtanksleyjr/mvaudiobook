@@ -349,13 +349,13 @@ def _flatten_libation_chapters(raw_chapters, collected: list) -> None:
             continue
         title = chapter.get("title") or ""
         start_ms = chapter.get("start_offset_ms")
-        length_ms = chapter.get("length_ms") or 0
+        length_ms = float(chapter.get("length_ms") or 0)
         if start_ms is None and chapter.get("start_offset_sec") is not None:
-            start = int(chapter.get("start_offset_sec") or 0)
-            end = start + int(length_ms) // 1000
+            start = float(chapter.get("start_offset_sec") or 0)
+            end = start + length_ms / 1000.0
         elif start_ms is not None:
-            start = int(start_ms) // 1000
-            end = (int(start_ms) + int(length_ms)) // 1000
+            start = float(start_ms) / 1000.0
+            end = (float(start_ms) + length_ms) / 1000.0
         else:
             continue
         collected.append({"title": title, "start": start, "end": end})
