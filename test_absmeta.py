@@ -208,6 +208,132 @@ class TestLitRPGExpansion(unittest.TestCase):
         self.assertIn("Fantasy", output["genres"])
         self.assertEqual(output["title"], "He Who Fights with Monsters 1")
         self.assertEqual(output["subtitle"], "A LitRPG Adventure")
+        self.assertEqual(output["tags"][:2], ["Autoloaded", "Audible"])
+        self.assertEqual(output["publishedYear"], "2021")
+        self.assertEqual(output["publishedDate"], "2021-03-09")
+        self.assertNotIn("explicit", output)
+        self.assertNotIn("abridged", output)
+        self.assertNotIn("chapters", output)
+
+    def test_abs_from_libation_explicit_abridged_and_chapters(self):
+        input_data = {
+            "title": "Mort",
+            "subtitle": "Discworld, Book 4",
+            "authors": [{"name": "Terry Pratchett"}],
+            "narrators": [{"name": "Sian Clifford"}, {"name": "Bill Nighy"}],
+            "series": [
+                {"title": "Discworld: Death", "sequence": "1"},
+                {"title": "Discworld", "sequence": "4"},
+            ],
+            "publication_datetime": "2022-10-27T07:00:00Z",
+            "publisher_name": "Penguin Audio",
+            "publisher_summary": "Death comes to us all.",
+            "asin": "B09LZ58X8G",
+            "isbn": "9781804990898",
+            "language": "english",
+            "is_adult_product": False,
+            "format_type": "unabridged",
+            "category_ladders": [
+                {"ladder": [{"name": "Science Fiction & Fantasy"}, {"name": "Fantasy"}]}
+            ],
+            "ChapterInfo": {
+                "chapters": [
+                    {
+                        "chapters": None,
+                        "length_ms": 114798,
+                        "start_offset_ms": 0,
+                        "start_offset_sec": 0,
+                        "title": "Opening Credits",
+                    },
+                    {
+                        "chapters": [
+                            {
+                                "chapters": None,
+                                "length_ms": 153855,
+                                "start_offset_ms": 114798,
+                                "start_offset_sec": 115,
+                                "title": "One",
+                            }
+                        ],
+                        "length_ms": 153855,
+                        "start_offset_ms": 114798,
+                        "title": "Part 1",
+                    },
+                ]
+            },
+        }
+        output = abs_from_libation(input_data)
+        self.assertEqual(output["title"], "Mort")
+        self.assertEqual(output["subtitle"], "Discworld, Book 4")
+        self.assertEqual(output["authors"], ["Terry Pratchett"])
+        self.assertEqual(output["narrators"], ["Sian Clifford", "Bill Nighy"])
+        self.assertEqual(output["series"], ["Discworld: Death #1", "Discworld #4"])
+        self.assertEqual(output["publisher"], "Penguin Audio")
+        self.assertEqual(output["isbn"], "9781804990898")
+        self.assertEqual(output["asin"], "B09LZ58X8G")
+        self.assertEqual(output["language"], "English")
+        self.assertEqual(output["publishedYear"], "2022")
+        self.assertEqual(output["publishedDate"], "2022-10-27")
+        self.assertIs(output["explicit"], False)
+        self.assertIs(output["abridged"], False)
+        self.assertIn("Fantasy", output["genres"])
+        self.assertEqual(
+            output["chapters"],
+            [
+                {"id": 0, "title": "Opening Credits", "start": 0.0, "end": 114.798},
+                {"id": 1, "title": "One", "start": 114.798, "end": 268.653},
+            ],
+        )
+
+    def test_abs_from_libation_chapter_subsecond_precision(self):
+        output = abs_from_libation({
+            "title": "Subsecond Chapters",
+            "asin": "B000000002",
+            "ChapterInfo": {
+                "chapters": [
+                    {
+                        "title": "Intro",
+                        "start_offset_ms": 1500,
+                        "length_ms": 2500,
+                    },
+                    {
+                        "title": "From seconds",
+                        "start_offset_sec": 4.25,
+                        "length_ms": 750,
+                    },
+                ]
+            },
+        })
+        self.assertEqual(
+            output["chapters"],
+            [
+                {"id": 0, "title": "Intro", "start": 1.5, "end": 4.0},
+                {"id": 1, "title": "From seconds", "start": 4.25, "end": 5.0},
+            ],
+        )
+
+    def test_abs_from_libation_abridged_and_explicit_true(self):
+        output = abs_from_libation({
+            "title": "Adult Abridged",
+            "asin": "B000000099",
+            "is_adult_product": True,
+            "format_type": "Abridged",
+        })
+        self.assertIs(output["explicit"], True)
+        self.assertIs(output["abridged"], True)
+
+    def test_abs_from_libation_without_source_tags(self):
+        output = abs_from_libation(
+            {
+                "title": "Mort",
+                "asin": "B09LZ58X8G",
+                "category_ladders": [{"ladder": [{"name": "Fantasy"}]}],
+            },
+            include_source_tags=False,
+        )
+        self.assertNotIn("Autoloaded", output["tags"])
+        self.assertNotIn("Audible", output["tags"])
+        self.assertIn("Fantasy", output["tags"])
 
     def test_abs_from_libation_fullwidth_colon(self):
         input_data = {
